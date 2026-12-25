@@ -155,6 +155,7 @@ std::vector<std::string> variants(const Workload& w) {
 }
 
 int check_everything() {
+  std::setvbuf(stdout, nullptr, _IOLBF, 0);  // a reader of a log wants to see where it stopped
   int failures = 0, checked = 0, not_available = 0;
   for (const bench::Recipe& recipe : bench::recipes()) {
     const std::vector<std::string> names = variants(recipe.make(recipe.sizes[0], bench::allocate_coloured));

@@ -3,9 +3,12 @@
     opcodes.py [--engine] [--group REGEX] [--config NAMES] [--list]
 
 checks gwref, or gwrun with --engine. Every variant runs in up to three forms, because engines have special code for each: all operands different per
-thread, the last operand a constant in the instruction, and the last operand the same for all threads.
+thread, the last operand a constant in the instruction, and the last operand the same for all threads. Operations between threads (warp_table.py) run with
+all lanes and with the even and odd lanes in two branches.
 """
 import argparse
+import copy
+import dataclasses
 import math
 import random
 import re
@@ -14,10 +17,11 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 
 import exact
+import warp_table
 from exact import BF16, F16, F32, F64, NAN, ROUNDINGS, is_inf, is_nan, is_zero, negative
 
 FLOATS = {"f16": F16, "bf16": BF16, "f32": F32, "f64": F64}
-CASES = {"vector": 250, "constant": 50, "uniform": 50}     # threads: never a multiple of a vector, so that tails are tested
+CASES = {"vector": 250, "constant": 50, "uniform": 50, "whole": 250, "split": 250}     # threads: never a multiple of a vector, so that tails are tested
 PER_KERNEL = 12
 
 
@@ -473,6 +477,8 @@ def build_table():
     memory_and_control()
     atomics()
     approximations()
+    warp_table.warp_operations(op)
+    warp_table.block_operations(op)
 
 
 # ---- operands --------------------------------------------------------------------------------------------------------------------------------------
@@ -542,8 +548,14 @@ class Group:
             corners = SPECIAL_FLOATS[types[0]][:8]   # every pair of zeros, ones, infinities, NaN and a subnormal
             for i in range(64):
                 self.operands[0][i], self.operands[1][i] = corners[i % 8], corners[i // 8]
-        if self.form != "vector":
+        if self.form in ("constant", "uniform"):
             self.operands[-1] = [self.operands[-1][0]] * n
+
+    def only(self, variant):
+        """The same operands for one of the variants."""
+        g = copy.copy(self)
+        g.variants = [variant]
+        return g
 
     def ptx(self):
         types = [memory_type(t) for t in self.variants[0].sources]
@@ -570,7 +582,7 @@ class Group:
             body.append(f"st.global.b{w} [%a7], {d};")
         parameters = ", ".join(f".param .u64 ops_{k}" for k in range(len(types) + len(self.variants)))
         return "\n".join([
-            ".version 7.0", ".target sm_70", ".address_size 64", f".shared .align 8 .b8 words[{8 * n}];", f".visible .entry ops({parameters}) {{",
+            ".version 7.0", ".target sm_80", ".address_size 64", f".shared .align 8 .b8 words[{8 * (n + 32)}];", f".visible .entry ops({parameters}) {{",
             ".local .align 8 .b8 slot[8];", ".reg .b64 %SPL;",
             ".reg .pred %p<4>;", ".reg .b16 %h<9>;", ".reg .b32 %r<17>;", ".reg .b64 %d<12>;", ".reg .b64 %a<9>;",
             "mov.u32 %r10, %tid.x;", "cvt.u64.u32 %a8, %r10;", "mov.u64 %SPL, slot;", "mov.u64 %d11, words;", "mad.lo.s64 %d11, %a8, 8, %d11;",
@@ -602,6 +614,39 @@ class Group:
                 want = v.result(*inputs)
                 if not acceptable(got, want, v.dest):
                     yield v, f"{v.text} ({self.form}): {', '.join(hex(x) for x in inputs)} -> {got:#x}, should be {show(want)}"
+                    break
+
+
+class CrowdGroup(Group):
+    """Operations between the threads of a warp or of a block, see warp_table.py."""
+
+    def __init__(self, variants, form):
+        self.scope = 32 if variants[0].group == "warp" else CASES[form]
+        every_lane = lambda text, _: text.replace("{mask}", str(warp_table.ALL))
+        with_mask = warp_table.split if form == "split" else every_lane
+        super().__init__([dataclasses.replace(v, text=with_mask(v.text, i)) for i, v in enumerate(variants)], form)
+
+    def taking_part(self, thread):
+        """Positions in the warp or block of all threads that run the operation together with this one."""
+        first, me = thread - thread % self.scope, thread % self.scope
+        return [k for k in range(min(self.scope, CASES[self.form] - first)) if self.form == "whole" or k % 2 == me % 2]
+
+    def generate(self, rng):
+        types = self.variants[0].sources
+        self.operands = [warp_table.column(t, CASES[self.form], self.scope, rng) for t in types]
+        if "clamp32" in types:
+            warp_table.keep_to(self.taking_part, self.operands, types[1], rng)
+
+    def check(self, dump):
+        n = CASES[self.form]
+        for v, (at, _) in zip(self.variants, self.result_ranges()):
+            size = width(v.dest) // 8
+            for i in range(n):
+                first = i - i % self.scope
+                want = v.result(i - first, [values[first:first + self.scope] for values in self.operands], self.taking_part(i))
+                got = int.from_bytes(dump[at + i * size:at + (i + 1) * size], "little")
+                if not acceptable(got, want, v.dest):
+                    yield v, f"{v.text} ({self.form}), thread {i}: {got:#x}, should be {show(want)}"
                     break
 
 
@@ -647,10 +692,12 @@ def groups(pattern=None, sample=1.0, seed=1):
                 by_types.setdefault((tuple(v.sources), form, v.group), []).append(v)
     result = []
     for (_, form, _), variants in by_types.items():
+        crowd = variants[0].group in ("warp", "block")
         for i in range(0, len(variants), PER_KERNEL):
-            g = Group(variants[i:i + PER_KERNEL], form)
-            g.generate(rng)
-            result.append(g)
+            for _ in range(4 if crowd else 1):     # what matters there is who has what: more than one choice
+                g = (CrowdGroup if crowd else Group)(variants[i:i + PER_KERNEL], form)
+                g.generate(rng)
+                result.append(g)
     return result
 
 
@@ -691,7 +738,7 @@ def run(command, all_groups, work, env=None, tag="ops"):
         elif o.code == SKIPPED:
             report.not_implemented += len(g.variants)
         else:
-            again += [Group([v], g.form, g.operands) for v in g.variants]
+            again += [g.only(v) for v in g.variants]
     if again:
         for g, o in zip(again, attempt(again, tag + ".single")):
             if o.code == OK:
