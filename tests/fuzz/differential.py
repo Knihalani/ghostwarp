@@ -115,7 +115,7 @@ def judge_outcome(case, expected, printed, config, outcome):
             d = tc.difference(p.layout, expected, dump, config.flush or p.flush)
             if d:
                 return "wrong", (f"repetition {k}: " if k else "") + d
-        d = tc.printed_difference(printed, outcome.printed, config.repeat) if p.prints and config.prints_ok else None
+        d = tc.printed_difference(printed, outcome.printed, config.repeat) if p.prints else None
         return ("wrong", d) if d else None
     if outcome.code == tc.SKIPPED:
         return "not-implemented"

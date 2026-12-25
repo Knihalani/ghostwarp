@@ -4,6 +4,8 @@ import os
 import re
 import subprocess
 import tempfile
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -72,31 +74,38 @@ class CompileError(Exception):
 
 
 class Workspace:
-    """A directory with one set of files per program. Compiler output is kept under the hash of its input, so repeated runs do not compile again."""
+    """A directory with one set of files per program. Compiler output is kept under the hash of its input, so repeated runs do not compile again; with
+    FUZZ_CACHE=DIR they share it with other workspaces."""
 
     def __init__(self, path=None, jobs=2):
         self.path = Path(path or tempfile.mkdtemp(prefix="gwfuzz-"))
-        self.cache = self.path / "cache"
+        self.cache = Path(os.environ.get("FUZZ_CACHE") or self.path / "cache")
         self.cache.mkdir(parents=True, exist_ok=True)
+        for f in self.cache.iterdir():
+            if f.stat().st_mtime < time.time() - 14 * 86400:
+                f.unlink(missing_ok=True)
         self.jobs = jobs
         self.shim = "".join((HERE / name).read_text() for name in ("cuda_shim.h", "parameters.h"))
 
     def _compile(self, source, flags, suffix):
         key = hashlib.sha256("\0".join([source, self.shim, CLANG, *flags]).encode()).hexdigest()[:24]
         out = self.cache / (key + suffix)
-        if not out.exists():
-            src = self.cache / (key + ".cu")
-            src.write_text(source)
-            part = out.with_suffix(f".{os.getpid()}.part")
-            r = run([CLANG, *flags, src, "-o", part])
-            if r.returncode:
-                raise CompileError(r.stderr[:2000])
-            part.rename(out)
+        if out.exists():
+            out.touch()
+            return out
+        unique = f"{key}.{os.getpid()}.{threading.get_ident()}"  # others may be compiling the same thing
+        src, part = self.cache / (unique + ".cu"), self.cache / (unique + ".part")
+        src.write_text(source)
+        r = run([CLANG, *flags, src, "-o", part])
+        src.unlink()
+        if r.returncode:
+            raise CompileError(r.stderr[:2000])
+        part.rename(out)
         return out
 
     def ptx(self, program, opt="-O3"):
         if program.ptx:
-            path = self.cache / (hashlib.sha256(program.ptx.encode()).hexdigest()[:24] + ".ptx")
+            path = self.path / (hashlib.sha256(program.ptx.encode()).hexdigest()[:24] + ".ptx")
             path.write_text(program.ptx)
             return path
         return self._compile(program.source, [*DEVICE_FLAGS, *program.device_flags(), opt], ".ptx")

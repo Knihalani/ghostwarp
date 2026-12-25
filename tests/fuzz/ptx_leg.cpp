@@ -99,6 +99,10 @@ class Program {
     if (it == variables_.end()) throw Failure{gwspec::kError, "no module variable '" + name + "'"};
     return it->second;
   }
+  template <class F>
+  static void* address_of(F* function) {
+    return reinterpret_cast<void*>(function);
+  }
   char* address(int buffer, size_t offset) const { return buffers_[size_t(buffer)].get() + offset; }
 
   void launch(const Step& s) {
@@ -147,7 +151,7 @@ class Program {
       auto context = std::make_unique<llvm::LLVMContext>();
       auto lowered = gw::ptx::lower(*source_, kernel, *context);
       if (!lowered) fail(lowered.error(), where);
-      gwt::IrMachine::Symbols symbols;
+      gwt::IrMachine::Symbols symbols = {{"gw_rt_vprintf", address_of(gw::gw_rt_vprintf)}, {"gw_rt_malloc", address_of(gw::gw_rt_malloc)}, {"gw_rt_free", address_of(gw::gw_rt_free)}};
       for (const auto& [name, v] : variables_) symbols[name] = v.memory.get();
       machine = std::make_unique<gwt::IrMachine>(std::move(*lowered), std::move(context), symbols);
     }

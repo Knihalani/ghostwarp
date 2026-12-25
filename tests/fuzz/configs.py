@@ -20,7 +20,6 @@ class Config:
     flush: bool = False                        # compare subnormal numbers as zero
     integers_only: bool = False                # only programs without floating point
     tool: str = "gwrun"                        # or "cuda": a CUDA program of its own, see cuda_program.py; or "frontend": ptx_leg.cpp
-    prints_ok: bool = True                     # what programs print arrives
 
 
 def matrix():
@@ -52,8 +51,8 @@ def matrix():
     c += [Config(f"passes=only:{p}", {"GW_PASSES": f"only:{p}"}) for p in PASSES]
     c += [Config("passes=+elide-repeats", {"GW_PASSES": "+elide-repeats"})]
     c += [Config("cuda", tool="cuda"),
-          Config("frontend=interp", args=["--interp"], tool="frontend", prints_ok=False),
-          Config("frontend=lower", args=["--lower"], tool="frontend", prints_ok=False, ordered_ok=False)]
+          Config("frontend=interp", args=["--interp"], tool="frontend"),
+          Config("frontend=lower", args=["--lower"], tool="frontend", ordered_ok=False)]
     c += [Config("contract=ftz", {"GW_CONTRACT": "ftz"}, oracle_args=("--ftz",), flush=True),
           Config("contract=all", {"GW_CONTRACT": "all"}, integers_only=True)]  # permits other floating-point results, never other integers
     return c

@@ -11,7 +11,8 @@ set_target_properties(ptx_leg PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY
 
 set(tools ${CMAKE_COMMAND} -E env PYTHONDONTWRITEBYTECODE=1 GWREF=$<TARGET_FILE:gwref> GWREF_BUGGED=$<TARGET_FILE:gwref_bugged> GWRUN=$<TARGET_FILE:gwrun>
     HOST_LEG=$<TARGET_FILE:host_leg> PTX_LEG=$<TARGET_FILE:ptx_leg>
-    GW_BUILD_DIR=${CMAKE_BINARY_DIR} python3)
+    GW_BUILD_DIR=${CMAKE_BINARY_DIR}
+    FUZZ_CACHE=${CMAKE_BINARY_DIR}/tests/fuzz-cache python3)
 function(add_fuzz_test name labels)
   add_test(NAME ${name} COMMAND ${tools} ${ARGN} WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
   set_tests_properties(${name} PROPERTIES LABELS "${labels}" SKIP_RETURN_CODE 77 TIMEOUT 300)
@@ -20,7 +21,7 @@ endfunction()
 # The tests of the referee itself: no engine involved.
 add_fuzz_test(oracle.exact "verify;oracle" opcodes.py)
 add_fuzz_test(fuzz.selfcheck "verify;fuzz" run_fuzz.py --self-check)
-# add_fuzz_test(fuzz.score "verify;fuzz" score.py --quick)
+add_fuzz_test(fuzz.score "verify;fuzz" score.py --quick)
 add_fuzz_test(fuzz.reducer "verify;fuzz" reduce.py)
 # The tests of the engine.
 add_fuzz_test(engine.frontend "engine" run_fuzz.py --smoke --configs frontend=interp,frontend=lower)

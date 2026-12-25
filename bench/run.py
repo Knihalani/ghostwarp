@@ -63,7 +63,8 @@ def run_groups(gwbench, budget):
 def run_all(groups, mode, options):
     """Yields the records of all groups. Takes the CPU lock (mode: exclusive, shared or None) for short holds, as often as needed."""
     lock = [os.path.join(ROOT, "tools/cpu-lock"), mode] if mode else []
-    command = lock + [sys.executable, os.path.abspath(__file__), "--gwbench", options.gwbench, "--hold", str(options.hold), "--inside-lock"]
+    hold = 900 if mode == "shared" else options.hold  # one wait in the queue is enough
+    command = lock + [sys.executable, os.path.abspath(__file__), "--gwbench", options.gwbench, "--hold", str(hold), "--inside-lock"]
     while groups:
         p = subprocess.run(command, input=json.dumps(groups), capture_output=True, text=True)
         records = [json.loads(line) for line in p.stdout.splitlines()]
@@ -95,6 +96,21 @@ def conditions():
             "settings": {k: v for k, v in os.environ.items() if k.startswith(("GW_", "OMP_", "KMP_")) and not k.startswith(("GW_LOCK_", "GW_BUILD_"))}}
 
 
+def save(path, rounds, verdicts):
+    """Writes what is known so far. Returns the records. `wrong` says what is wrong with the result, None: not verified yet."""
+    results = []
+    for key, records in rounds.items():
+        bad = next((r for r in records if "failed" in r), None)
+        record = dict(bad) if bad else merge(records)
+        if not bad:
+            verdict = verdicts.get(key, {"wrong": None})
+            record.update(error=verdict.get("error"), wrong=verdict.get("wrong", verdict.get("failed")))
+        results.append(record)
+    with open(path, "w") as out:
+        out.writelines(json.dumps(r) + "\n" for r in [{"conditions": conditions()}, *results])
+    return results
+
+
 def choose(options):
     """[(workload, size, variants)] as the options want them."""
     wanted = [w.partition(":") for w in options.only.split(",")] if options.only else None
@@ -124,7 +140,7 @@ def main():
     a.add_argument("--small", action="store_true", help="the smallest size of each workload too: they are meant for tests")
     a.add_argument("--unlocked", action="store_true", help="do not take the CPU lock: for trying things out")
     a.add_argument("--gwbench", default=os.environ.get("GWBENCH", os.path.join(ROOT, "build/release/bin/gwbench")))
-    a.add_argument("--hold", type=float, default=12, help="seconds after which the CPU lock is given back")
+    a.add_argument("--hold", type=float, default=12, help="seconds after which the exclusive lock is given back")
     a.add_argument("--inside-lock", action="store_true", help=argparse.SUPPRESS)
     o = a.parse_args()
     if o.inside_lock:
@@ -141,25 +157,19 @@ def main():
         for record in run_all([g for g in groups if g[2]], None if o.unlocked else "exclusive", o):
             rounds.setdefault((record["workload"], record["size_number"], record["variant"]), []).append(record)
         print(f"round {r + 1} of {o.rounds} done", file=sys.stderr, flush=True)
+        save(o.output, rounds, verdicts)  # the lock may keep us waiting for long: what is there is there
     for record in run_all([[name, size, variants, ["--verify"]] for name, size, variants in chosen], None if o.unlocked else "shared", o):
         verdicts[record["workload"], record["size_number"], record["variant"]] = record
-
+    results = save(o.output, rounds, verdicts)
     failed = False
-    with open(o.output, "w") as out:
-        out.write(json.dumps({"conditions": conditions()}) + "\n")
-        for key, records in rounds.items():
-            bad = next((r for r in records if "failed" in r), None)
-            record = bad or merge(records)
-            if bad:
-                failed = failed or not bad["not_available"]
-                text = ("not available: " if bad["not_available"] else "FAILED: ") + bad["failed"]
-            else:
-                verdict = verdicts[key]
-                record.update(error=verdict.get("error"), wrong=verdict.get("wrong", verdict.get("failed")))
-                failed = failed or bool(record["wrong"])
-                text = f"{statistics.median(record['samples_s']) * 1e6:12.1f} us  {record.get('label', '')} {record.get('backend', '')} {record['wrong']}"
-            out.write(json.dumps(record) + "\n")
-            print(f"{key[0]:16s} {key[1]:<10d} {key[2]:26s} {text}")
+    for r in results:
+        if "failed" in r:
+            failed = failed or not r["not_available"]
+            text = ("not available: " if r["not_available"] else "FAILED: ") + r["failed"]
+        else:
+            failed = failed or bool(r["wrong"])
+            text = f"{statistics.median(r['samples_s']) * 1e6:12.1f} us  {r.get('label', '')} {r.get('backend', '')} {r['wrong']}"
+        print(f"{r['workload']:16s} {r['size_number']:<10d} {r['variant']:26s} {text}")
     return 1 if failed else 0
 
 

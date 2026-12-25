@@ -52,7 +52,9 @@ def remarks(record):
         found.append("other programs were running")
     if record.get("denormals"):
         found.append("computed with subnormals")
-    if record.get("wrong"):
+    if record.get("wrong", "") is None:
+        found.append("result not verified")
+    elif record.get("wrong"):
         found.append("WRONG RESULT: " + record["wrong"])
     return found
 
@@ -134,6 +136,7 @@ def self_check():
     assert remarks(steady) == [] and "two speeds" in remarks(wide)
     assert "few undisturbed samples" in remarks(dict(steady, samples_undisturbed=1))
     assert remarks(dict(steady, round_medians_s=[1.0, 1.5])) == ["rounds differ"]
+    assert remarks(dict(steady, wrong="")) == [] and remarks(dict(steady, wrong=None)) == ["result not verified"] and "WRONG" in remarks(dict(steady, wrong="x"))[0]
     assert contract_name(0) == "exact" and contract_name(1 | 256) == "fma+ftz"
     assert show_time(2.5e-7) == "250 ns" and show_time(0.0125) == "12.5 ms" and show_time(3) == "3 s"
 
