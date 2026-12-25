@@ -7,7 +7,7 @@ gw_module(jit SOURCES spec.cpp engine/background.cpp engine/build.cpp engine/com
 gw_test(jit SOURCES tests/contract_test.cpp LIBS gw_jit)
 gw_test(jit_engine MODULE jit SOURCES tests/engine_test.cpp tests/tuner_test.cpp tests/container_test.cpp tests/fakes.cpp LIBS gw_jit)
 gw_test(jit_canonical MODULE jit SOURCES tests/canonical_test.cpp tests/expand_test.cpp LIBS gw_canonical)
-gw_test(jit_corpus MODULE jit SOURCES tests/corpus_test.cpp ../ptx/tests/ir_machine.cpp LIBS gw_jit gw_oracle)
+gw_test(jit_corpus MODULE jit SOURCES tests/corpus_test.cpp ../ptx/tests/ir_machine.cpp LIBS gw_jit gw_oracle TIMEOUT 300)
 if(GW_BUILD_TESTS)
   target_compile_definitions(test_jit_corpus PRIVATE GW_PTX_CORPUS="${PROJECT_SOURCE_DIR}/src/ptx/tests/corpus")
 endif()

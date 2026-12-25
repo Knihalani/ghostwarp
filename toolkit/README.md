@@ -17,6 +17,7 @@ Known limit: a shared library with CUDA code should call `cudaDeviceSynchronize`
 still pending and their kernel has not been compiled yet, `dlclose` stalls for about 50 seconds: it holds a lock of the dynamic loader that the compiler
 needs. The engine then gives up on that compilation and says so.
 
-`examples/` holds programs that check their own results. They run as tests: `ctest -L cuda`.
+`examples/` holds programs that check their own results. They run as tests: `ctest -L cuda`. `tests/programs` has larger ones, whose results are
+compared with the same source compiled as plain C++: `ctest -L programs`.
 
 Owned by module cuda.

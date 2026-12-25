@@ -58,6 +58,7 @@ if(GW_BUILD_TESTS)
   set_tests_properties(cuda.gwcc PROPERTIES LABELS cuda.gwcc TIMEOUT 120 ENVIRONMENT "GW_CACHE=off;GW_CLANG=${GW_CLANGXX}")
   add_subdirectory(${GW_TOOLKIT_SOURCE}/examples ${CMAKE_BINARY_DIR}/examples)
   add_subdirectory(tests/programs)
+  add_subdirectory(${PROJECT_SOURCE_DIR}/tests/programs ${CMAKE_BINARY_DIR}/tests/cuda_programs)
 endif()
 
 # cmake --install: <prefix>/toolkit is complete and can be moved.

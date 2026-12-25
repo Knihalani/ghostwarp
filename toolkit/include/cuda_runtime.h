@@ -61,6 +61,8 @@ __GW_T cudaMallocHost(T **p, size_t n, unsigned flags = 0) { return ::cudaHostAl
 __GW_T cudaHostAlloc(T **p, size_t n, unsigned flags) { return ::cudaHostAlloc((void **)(void *)p, n, flags); }
 __GW_T cudaMallocManaged(T **p, size_t n, unsigned flags = cudaMemAttachGlobal) { return ::cudaMallocManaged((void **)(void *)p, n, flags); }
 __GW_T cudaMallocAsync(T **p, size_t n, cudaStream_t s) { return ::cudaMallocAsync((void **)(void *)p, n, s); }
+__GW_T cudaMallocPitch(T **p, size_t *pitch, size_t width, size_t height) { return ::cudaMallocPitch((void **)(void *)p, pitch, width, height); }
+static __inline__ __host__ cudaError_t cudaEventCreate(cudaEvent_t *event, unsigned flags) { return ::cudaEventCreateWithFlags(event, flags); }
 #undef __GW_T
 #if defined(__CUDA__) && !defined(__CUDA_ARCH__)
 /* Runs before the constructors that register this object's variables. The symbols are null if the program has no managed variable. */
