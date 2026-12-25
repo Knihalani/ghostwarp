@@ -34,9 +34,9 @@ void register_managed_section(const void* begin, const void* end);
 // Another image of the same program (-fgpu-rdc). Before register_end.
 void add_image(void** handle, const FatWrapper* w);
 
-// Call after the first launch. Makes the end of the process wait for submitted work and background compilation, and turns the exit handlers that clang generates into no-ops. They
-// run after the destructors of whatever the engine created during the first launch, so they must not call it.
-void finish_at_exit();
+// Makes the end of the process wait for submitted work and background compilation, before any static object is destroyed. After that the exit handlers that
+// clang generates do nothing. Has an effect only on the main thread: call it wherever that thread is sure to come by. register_end does.
+void watch_for_exit();
 
 // cudaError_t / CUresult value of an engine result.
 inline int public_error(gwResult r) { return r < 10000 ? int(r) : int(GW_ERROR_UNKNOWN); }

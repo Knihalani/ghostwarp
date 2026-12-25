@@ -46,6 +46,13 @@ check "shared library" "$(nm -D --defined-only libk.so | grep -c ' T main')" 1
 "$gwcc" -Iinc -isystem sys -DEXTRA=4 -arch=sm_80 -ptx k.cu
 check "PTX" "$(grep -c '^\.target sm_80' k.ptx)" 1
 
+# The headers for files that are not CUDA: plain C and C++ with the host compiler.
+include=$(dirname "$gwcc")/../include
+printf '#include <cuda.h>\n#include <cuda_runtime.h>\n#include <nvrtc.h>\nfloat f(void) { float4 v = make_float4(1, 2, 3, 4); return v.y; }\n' > plain.c
+cp plain.c plain.cpp
+"$GW_CLANG" -x c -Wall -Werror -fsyntax-only -I"$include" plain.c && "$GW_CLANG" -x c++ -Wall -Werror -fsyntax-only -I"$include" plain.cpp
+check "headers in C and C++" "$?" 0
+
 check "version" "$("$gwcc" --version | grep -o 'release [0-9.]*')" "release 12.1"
 "$gwcc" -lib k.o -o k.a 2> message; check "refuses -lib" "$?" 1
 echo 'int main() { return not_declared; }' > bad.cu

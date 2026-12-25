@@ -94,7 +94,7 @@ const StubLayout* cached_layout(const void* stub, gwResult* error) {
   return slot = l;
 }
 
-gwResult submit(const void* stub, dim3 grid, dim3 block, void* const* args, size_t shared, cudaStream_t stream) {
+gwResult launch(const void* stub, dim3 grid, dim3 block, void* const* args, size_t shared, cudaStream_t stream) {
   gwResult error = GW_OK;
   const StubLayout* const l = cached_layout(stub, &error);
   if (!l) return error;
@@ -106,16 +106,6 @@ gwResult submit(const void* stub, dim3 grid, dim3 block, void* const* args, size
   uint64_t image[GW_FAST_WORDS];
   l->pack(args, image);
   return gw_fast_launch(stub, dim_of(grid), dim_of(block), shared, args, image, l->nwords, s);
-}
-
-gwResult launch(const void* stub, dim3 grid, dim3 block, void* const* args, size_t shared, cudaStream_t stream) {
-  static std::atomic<bool> launched{false};
-  const gwResult r = submit(stub, grid, block, args, shared, stream);
-  if (__builtin_expect(!launched.load(std::memory_order_relaxed), 0)) {
-    finish_at_exit();
-    launched.store(true, std::memory_order_relaxed);
-  }
-  return r;
 }
 
 // cudaConfigureCall, cudaSetupArgument, cudaLaunch: the way programs launched kernels before CUDA 7.

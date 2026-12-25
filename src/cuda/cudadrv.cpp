@@ -165,7 +165,10 @@ constexpr ErrorName kErrors[] = {
 
 // ---- errors, version, device --------------------------------------------------------------------------------------------------------------------------
 
-CUresult cuInit(unsigned flags) { return flags ? CUDA_ERROR_INVALID_VALUE : CUDA_SUCCESS; }
+CUresult cuInit(unsigned flags) {
+  watch_for_exit();
+  return flags ? CUDA_ERROR_INVALID_VALUE : CUDA_SUCCESS;
+}
 CUresult cuDriverGetVersion(int* version) {
   if (!version) return CUDA_ERROR_INVALID_VALUE;
   *version = CUDA_VERSION;

@@ -1,7 +1,7 @@
 # Module cuda. Everything here sees the engine only through the public C API.
 add_library(gw_cuda_registry STATIC registry.cpp fatbin.cpp)
 set_target_properties(gw_cuda_registry PROPERTIES POSITION_INDEPENDENT_CODE ON)
-target_link_libraries(gw_cuda_registry PUBLIC gw_flags ghostwarp)
+target_link_libraries(gw_cuda_registry PUBLIC gw_flags ghostwarp ${CMAKE_DL_LIBS})
 
 # The toolkit directory that build systems see: <build>/toolkit/{bin,include,lib64,nvvm}. The libraries find each other through $ORIGIN.
 set(GW_TOOLKIT ${CMAKE_BINARY_DIR}/toolkit)
@@ -56,4 +56,16 @@ if(GW_BUILD_TESTS)
   add_test(NAME cuda.gwcc COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/gwcc_test.sh ${GW_TOOLKIT}/bin/gwcc)
   set_tests_properties(cuda.gwcc PROPERTIES LABELS cuda.gwcc TIMEOUT 120 ENVIRONMENT "GW_CACHE=off;GW_CLANG=${GW_CLANGXX}")
   add_subdirectory(${GW_TOOLKIT_SOURCE}/examples ${CMAKE_BINARY_DIR}/examples)
+  add_subdirectory(tests/programs)
 endif()
+
+# cmake --install: <prefix>/toolkit is complete and can be moved.
+set(to toolkit)  # relative, so that cmake --install --prefix works
+install(TARGETS ghostwarp cudart cuda_driver nvrtc LIBRARY DESTINATION ${to}/lib64)
+install(TARGETS gwcc RUNTIME DESTINATION ${to}/bin)
+foreach(tool nvcc ptxas fatbinary)
+  install(FILES ${GW_TOOLKIT}/bin/${tool} DESTINATION ${to}/bin)
+endforeach()
+install(DIRECTORY ${GW_TOOLKIT_SOURCE}/include ${GW_TOOLKIT_SOURCE}/examples DESTINATION ${to})
+install(FILES ${GW_TOOLKIT_SOURCE}/version.json ${GW_TOOLKIT_SOURCE}/version.txt DESTINATION ${to})
+install(FILES ${GW_TOOLKIT}/nvvm/libdevice/libdevice.10.bc DESTINATION ${to}/nvvm/libdevice)

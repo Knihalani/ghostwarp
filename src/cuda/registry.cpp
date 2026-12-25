@@ -4,11 +4,15 @@
 // exception is a fat binary with variables: clang drops the host initialiser of a device variable, so the initial value has to be written before main().
 #include "cuda/registry.h"
 
+#include <dlfcn.h>
+#include <sys/auxv.h>
+#include <unistd.h>
+
 #include <algorithm>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <thread>
 #include <unordered_map>
 
 #include "cuda/fatbin.h"
@@ -49,6 +53,11 @@ Registry& registry() {
 thread_local gwResult t_last = GW_OK;
 
 Program* program_of(void** handle) { return reinterpret_cast<Program*>(handle); }
+
+bool in_main_program(const void* p) {
+  Dl_info a, b;
+  return dladdr(p, &a) && dladdr(reinterpret_cast<void*>(getauxval(AT_ENTRY)), &b) && a.dli_fbase == b.dli_fbase;
+}
 
 void report_load_failure(gwResult r) {
   char detail[1024];
@@ -115,6 +124,7 @@ void register_managed_section(const void* begin, const void* end) {
 }
 
 void register_end(void** handle) {
+  watch_for_exit();
   Registry& r = registry();
   std::lock_guard lock(r.mutex);
   Program* const p = program_of(handle);
@@ -126,8 +136,9 @@ void register_end(void** handle) {
 void unregister(void** handle) {
   Registry& r = registry();
   std::lock_guard lock(r.mutex);
-  if (r.exiting) return;  // only a dlclose needs the module unloaded
   Program* const p = program_of(handle);
+  // Only a dlclose needs the module unloaded. At the end of the process parts of the engine may be gone.
+  if (r.exiting || (!p->images.empty() && in_main_program(p->images[0]))) return;
   std::erase(r.unindexed, p);
   for (const Function& f : p->functions) {
     r.stubs.erase(f.stub);
@@ -142,15 +153,21 @@ void unregister(void** handle) {
   delete p;
 }
 
-void finish_at_exit() {
-  static std::once_flag once;
-  std::call_once(once, [] {
-    std::atexit([] {
-      gwQuiesce();  // also background compilation, which must not outlive the static objects of LLVM
+// Background compilation uses static objects of LLVM. They come into being whenever LLVM is first used, so an atexit handler registered by us may run
+// after they have been destroyed. Destructors of thread_local objects are different: exit() runs those of the calling thread before everything else.
+void watch_for_exit() {
+  struct Guard {
+    bool main_thread = getpid() == gettid();
+    ~Guard() {
+      if (!main_thread) return;  // this thread ends, not the process
+      // On a new thread, because the engine's own thread_local objects of this one may be gone already.
+      std::thread([] { gwQuiesce(); }).join();
       std::lock_guard lock(registry().mutex);
       registry().exiting = true;
-    });
-  });
+    }
+  };
+  static thread_local Guard guard;
+  static_cast<void>(&guard);
 }
 
 gwResult module_of(void** handle, gwModule* out) {
