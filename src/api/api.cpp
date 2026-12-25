@@ -11,6 +11,7 @@
 #include "base/cpu.h"
 #include "base/env.h"
 #include "base/status.h"
+#include "base/thread_table.h"
 #include "ghostwarp/ghostwarp.h"
 #include "jit/engine.h"
 #include "planner/planner.h"
@@ -43,7 +44,6 @@ struct RecentStubs {
   struct Entry { const void* key = nullptr; gwFunction function = nullptr; uint32_t generation = 0; } entries[64];
   Entry& entry(const void* key) { return entries[(uintptr_t(key) * 0x9E3779B97F4A7C15ull) >> 58]; }
 };
-thread_local RecentStubs t_recent_stubs;
 std::atomic<uint32_t>& process_contract() { static std::atomic<uint32_t> c{config().contract}; return c; }
 
 rt::Device& device() {
@@ -392,7 +392,7 @@ gwResult gwStubFunction(const void* key, gwFunction* out) {
 gwResult gwLaunchStub(const void* key, gwDim3 grid, gwDim3 block, uint32_t dyn, void* const* args, gwStream s) {
   GW_ALIVE;
   const uint32_t generation = g_stub_generation.load(std::memory_order_acquire);
-  RecentStubs::Entry& recent = t_recent_stubs.entry(key);
+  RecentStubs::Entry& recent = ThreadTable<RecentStubs>::get().entry(key);
   gwFunction f = recent.function;
   if (recent.key != key || recent.generation != generation || !f) {
     if (gwResult r = gwStubFunction(key, &f)) return r;

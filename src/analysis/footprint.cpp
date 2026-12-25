@@ -8,6 +8,7 @@
 
 #include "analysis/expr.h"
 #include "analysis/plan.h"
+#include "base/thread_table.h"
 
 namespace gw::analysis {
 namespace {
@@ -547,8 +548,8 @@ void concretise(const FootprintPlan& plan, const LaunchValues& v, FindAllocation
   out->known = out->order_free = false;
   if (!plan.known) return;
   const Program& p = plan.all;
-  thread_local Shape shapes[kShapes];
-  Shape& shape = shapes[plan.id % kShapes];
+  struct Shapes { Shape at[kShapes]; };
+  Shape& shape = ThreadTable<Shapes>::get().at[plan.id % kShapes];
   if (!shape.key.matches(plan, p, v)) {
     shape.key.plan = 0;              // in case evaluate() throws
     evaluate(plan, v, &shape);
@@ -585,8 +586,8 @@ int write_hulls(const FootprintPlan& plan, const LaunchValues& v, FindAllocation
   if (p.accesses.empty()) return 0;
   uint32_t n = 0;
   if (p.accesses.size() <= WriteShape::kMost) {
-    static constinit thread_local WriteShape shapes[kShapes];
-    WriteShape& shape = shapes[plan.id % kShapes];
+    struct Shapes { WriteShape at[kShapes]; };
+    WriteShape& shape = ThreadTable<Shapes>::get().at[plan.id % kShapes];
     if (!shape.key.matches(plan, p, v)) {
       shape.n = 0;
       evaluate_writes(plan, v, [&](const WriteShape::Write& w) { shape.writes[shape.n++] = w; });
