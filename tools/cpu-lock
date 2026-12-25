@@ -14,6 +14,12 @@
 # others are waiting for (publishing): it has two slots of its own, and other
 # shared jobs run at a lower CPU priority. Do not keep a slot while idle.
 #
+# When a job ends, reaches its limit or is killed, whatever it left running is
+# stopped. A benchmark reports how much of the machine other programs used
+# meanwhile if that was GW_LOCK_NOISE percent (default 8) or more: its timings are
+# suspect. exclusive.log in the lock directory has the figure for every benchmark.
+# If the lock directory has a file named notice, every benchmark prints it.
+#
 # Limits, after which the command is terminated: GW_LOCK_MAX seconds for shared
 # jobs (default 1200), GW_LOCK_EXCL_MAX for exclusive ones (default 90).
 set -euo pipefail
@@ -22,6 +28,7 @@ case $mode in shared|exclusive) ;; *) echo "cpu-lock: unknown mode '$mode'" >&2;
 held=${GW_LOCK_HELD:-}
 if [[ $held == exclusive || ( $held == shared && $mode == shared ) ]]; then exec "$@"; fi
 export GW_LOCK_HELD=$mode
+job=$$-$EPOCHREALTIME # everything the command starts carries this in its environment
 
 dir=${GW_LOCK_DIR:-${TMPDIR:-/tmp}/ghostwarp-lock}
 slots=${GW_LOCK_SLOTS:-6}
@@ -34,6 +41,44 @@ if [[ -w $root/cgroup.procs ]] && mkdir -p "$cg" 2>/dev/null && [[ -w $cg/freeze
 explain() { # exit status of `timeout`, limit
   if [[ $1 == 124 || $1 == 137 ]]; then echo "cpu-lock: $mode job stopped after its limit of $2 s" >&2; fi
   exit "$1"
+}
+
+stop_leftovers() {
+  local pids i
+  for ((i = 0; i < 25; i++)); do
+    pids=$(grep -lzsxF "GW_LOCK_JOB=$job" /proc/[0-9]*/environ | cut -d/ -f3 | paste -sd' ') || true
+    if [[ -z $pids ]]; then return 0; fi
+    if ((i == 3)); then
+      echo "cpu-lock: stopping what the job left running:" >&2
+      ps -o pid=,args= -p "$pids" 2>/dev/null | cut -c1-150 >&2 || true
+      kill -TERM $pids 2>/dev/null || true
+    elif ((i == 15)); then
+      kill -KILL $pids 2>/dev/null || true
+    fi
+    sleep 0.1
+  done
+}
+
+# Does the same if this shell is killed, and thaws the shared jobs ($1 = 1). It has
+# its own session and no job marker, so nothing that stops a job stops it.
+start_guard() {
+  job=$job cg=$cg thaw=$1 setsid env -u GW_LOCK_JOB bash -c "$(declare -f stop_leftovers)"'
+    trap "" INT TERM HUP
+    while kill -0 "$0" 2>/dev/null; do sleep 1; done
+    stop_leftovers
+    if ((thaw)); then echo THAWED >"$cg/freezer.state"; fi' $$ 6>&- 7>&- 8>&- 9>&- >/dev/null 2>&1 &
+  guard=$!
+  disown "$guard"
+}
+stop_guard() { kill -KILL "$guard" 2>/dev/null || true; }
+
+# Ticks: all, busy, stolen by the hypervisor, used by finished children of this shell.
+ticks() {
+  local cpu stat
+  read -r -a cpu </proc/stat
+  stat=$(</proc/$$/stat); read -r -a stat <<<"${stat##*) }"
+  echo $((cpu[1] + cpu[2] + cpu[3] + cpu[4] + cpu[5] + cpu[6] + cpu[7] + cpu[8])) \
+    $((cpu[1] + cpu[2] + cpu[3] + cpu[6] + cpu[7])) "${cpu[8]}" $((stat[13] + stat[14]))
 }
 
 if [[ $mode == shared ]]; then
@@ -56,10 +101,12 @@ if [[ $mode == shared ]]; then
   exec 8>&-
   if ((!freezer)); then exec 9>"$dir/v3-main"; flock -s 9; fi
   max=${GW_LOCK_MAX:-1200}; rc=0
+  start_guard 0
+  trap 'stop_leftovers; stop_guard' EXIT
   (
     # Joining fails while the group is frozen: a benchmark is running, so wait.
     if ((freezer)); then until echo "$BASHPID" 2>/dev/null >"$cg/cgroup.procs"; do sleep 0.2; done; fi
-    exec nice -n "$nice" timeout --foreground -k 10 "$max" "$@" 6>&- 9>&-
+    GW_LOCK_JOB=$job exec nice -n "$nice" timeout --foreground -k 10 "$max" "$@" 6>&- 9>&-
   ) || rc=$?
   explain "$rc" "$max"
 fi
@@ -71,23 +118,31 @@ max=${GW_LOCK_EXCL_MAX:-90}; rc=0
 if ((freezer)); then
   read -r ended took 2>/dev/null <"$dir/v3-last" || { ended=0; took=0; }
   while [[ -s $cg/cgroup.procs || -n $(head -c1 "$cg/cgroup.procs") ]] && ((EPOCHSECONDS < ended + 2 * took)); do sleep 0.2; done
-  thaw() { echo THAWED >"$cg/freezer.state"; }
-  trap thaw EXIT
-  # If this shell dies without running its trap, the guard thaws the others.
-  ( trap '' INT TERM HUP; while kill -0 $$ 2>/dev/null; do sleep 1; done; thaw ) 7>&- >/dev/null 2>&1 &
-  guard=$!
-  disown "$guard"
+  start_guard 1
+  trap 'stop_leftovers; echo THAWED >"$cg/freezer.state"; stop_guard' EXIT
   echo FROZEN >"$cg/freezer.state"
   for ((i = 0; i < 50; i++)); do [[ $(<"$cg/freezer.state") == FROZEN ]] && break; sleep 0.1; done
 else
   exec 9>"$dir/v3-main"; flock -x 9
+  start_guard 0
+  trap 'stop_leftovers; stop_guard' EXIT
 fi
 start=$EPOCHSECONDS
-timeout --foreground -k 5 "$max" "$@" 7>&- 9>&- || rc=$?
+read -r all0 busy0 stolen0 own0 <<<"$(ticks)"
+GW_LOCK_JOB=$job timeout --foreground -k 5 "$max" "$@" 7>&- 9>&- || rc=$?
+read -r all1 busy1 stolen1 own1 <<<"$(ticks)"
+stop_leftovers
+if ((freezer)); then echo THAWED >"$cg/freezer.state"; fi
+trap - EXIT
+stop_guard
 took=$((EPOCHSECONDS - start + 1))
-if ((freezer)); then
-  thaw; trap - EXIT
-  kill -KILL "$guard" 2>/dev/null || true
-  echo "$EPOCHSECONDS $((took > 120 ? 120 : took))" >"$dir/v3-last"
+echo "$EPOCHSECONDS $((took > 120 ? 120 : took))" >"$dir/v3-last"
+all=$((all1 - all0)); if ((all < 1)); then all=1; fi
+others=$((100 * (busy1 - busy0 - own1 + own0) / all)); if ((others < 0)); then others=0; fi
+stolen=$((100 * (stolen1 - stolen0) / all))
+printf '%(%F %T)T\t%d s\tothers %d %%\tstolen %d %%\trc %d\t%s\t%s\n' "$start" "$took" "$others" "$stolen" "$rc" "$PWD" "$(tr '\n\t' '  ' <<<"$*" | cut -c1-200)" >>"$dir/exclusive.log"
+if ((others + stolen >= ${GW_LOCK_NOISE:-8} && all >= 40)); then
+  echo "cpu-lock: other programs used $others % of the machine during this benchmark ($stolen % more was taken by the host): its timings are suspect" >&2
 fi
+if [[ -s $dir/notice ]]; then cat "$dir/notice" >&2 || true; fi
 explain "$rc" "$max"
