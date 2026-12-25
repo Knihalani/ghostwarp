@@ -231,6 +231,7 @@ TEST(Executor, CheckerCatchesAWrongAction) {
   Machine x{m, log};
   x.launch(copy, 0, 1, -1, 2);
   x.launch(copy, 0, 2, -1, 2);
+  GTEST_FLAG_SET(death_test_style, "threadsafe");  // in a process of its own: the engine does not work in a forked child
   EXPECT_DEATH(run(log), "wrong computed a wrong result");
 }
 

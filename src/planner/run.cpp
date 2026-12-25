@@ -40,15 +40,19 @@ const analysis::ConcreteAccess* widest_output(const analysis::ConcreteFootprint*
   return best;
 }
 
-// Rounds the step of an axis so that chunk edges fall on cache line boundaries of the output. Does nothing for strides of a line or more.
-void align_axis(Cut& cut, int axis, const analysis::ConcreteAccess& out) {
+// Threads along an axis that write the same cache line of the output. 0 if that is no whole number, or if every thread has its own line.
+uint32_t threads_per_line(const analysis::ConcreteAccess& out, int axis) {
   const uint64_t stride = uint64_t(std::abs(out.tid_stride[axis]));
-  if (stride == 0 || stride >= kCacheLine || kCacheLine % stride) return;
-  const uint32_t line = uint32_t(kCacheLine / stride);  // threads per cache line
-  if (cut.step[axis] >= cut.extent[axis]) return;
+  return stride == 0 || stride >= kCacheLine || kCacheLine % stride ? 0 : uint32_t(kCacheLine / stride);
+}
+
+// Rounds the step of an axis so that chunk edges fall on cache line boundaries of the output.
+void align_axis(Cut& cut, int axis, const analysis::ConcreteAccess& out) {
+  const uint32_t line = threads_per_line(out, axis);
+  if (line == 0 || cut.step[axis] >= cut.extent[axis]) return;
   cut.step[axis] = (cut.step[axis] + line - 1) / line * line;
   if (out.tid_stride[axis] < 0) return;
-  const uint64_t first = out.base + uint64_t(out.extra_lo);  // address written by the thread at coordinate 0 of this axis
+  const uint64_t stride = kCacheLine / line, first = out.base + uint64_t(out.extra_lo);  // address written by the thread at coordinate 0 of this axis
   if (first % stride == 0) cut.shift[axis] = uint32_t(first % kCacheLine / stride);
 }
 
@@ -84,11 +88,16 @@ Cut cut_boxes(const rt::LaunchOp& op, const jit::CodeTraits& traits, const analy
     align();
   }
   if (const uint64_t limit = traits.max_threads_per_call) {
-    // Rows of the outer axes first: they are the cheapest to cut. Never above the limit, so alignment has to give way.
+    // Rows of the outer axes first: they are the cheapest to cut. Never above the limit: chunks of less than a cache line cannot be aligned.
     for (int a = 2; a >= 0 && cut.threads_per_chunk > limit; a--) {
       const uint64_t others = cut.threads_per_chunk / cut.step[a];
       cut.step[a] = uint32_t(std::max<uint64_t>(1, limit / others));
-      cut.shift[a] = std::min(cut.shift[a], cut.step[a] - 1);
+      cut.shift[a] = 0;
+      const uint32_t line = out ? threads_per_line(*out, a) : 0;
+      if (line && cut.step[a] >= line) {
+        cut.step[a] -= cut.step[a] % line;
+        align_axis(cut, a, *out);
+      }
       finish_boxes(cut);
     }
   }

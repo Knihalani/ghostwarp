@@ -76,6 +76,7 @@ class TestLog final : public rt::OpLog {
   void run_host_fn() override;
 
   void launch(TestPlan& plan, const Args& args, uint32_t contract = 0);
+  void launch(jit::LaunchPlan* plan, Dim3 grid, const void* params, size_t bytes);  // of a real kernel
   void loop(std::vector<std::pair<TestPlan*, Args>> body, std::vector<Args> second, uint64_t iters, uint64_t reps = 1);
   void copy(void* dst, const void* src, size_t bytes, bool staged = false);
   void set(void* dst, uint32_t value, size_t words);

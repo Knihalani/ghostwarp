@@ -193,6 +193,23 @@ void TestLog::launch(TestPlan& plan, const Args& args, uint32_t contract) {
   op.contract = contract;
   op.launch = {plan.plan(), plan.record(params_.back().bytes)};
 }
+void TestLog::launch(jit::LaunchPlan* plan, Dim3 grid, const void* params, size_t bytes) {
+  params_.emplace_back();
+  GW_CHECK_INTERNAL(bytes <= sizeof(Block) - 64);
+  std::memset(params_.back().bytes, 0, sizeof(Block));
+  std::memcpy(params_.back().bytes, params, bytes);
+  GwLaunch l;
+  l.params = params_.back().bytes;
+  for (int a = 0; a < 3; a++) {
+    l.grid[a] = grid[a];
+    l.block[a] = plan->block[a];
+  }
+  l.nblocks = grid.count();
+  l.threads_per_block = uint32_t(plan->block.count());
+  l.shared_bytes = plan->shared_bytes;
+  l.plan = plan;
+  push(rt::OpKind::Launch).launch = {plan, l};
+}
 void TestLog::loop(std::vector<std::pair<TestPlan*, Args>> body, std::vector<Args> second, uint64_t iters, uint64_t reps) {
   loops_.emplace_back();
   rt::LaunchLoop& l = loops_.back();
