@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Phase-fair CPU lock so benchmarks are never measured while other work runs.
+#
+#   tools/cpu-lock shared    <cmd...>   builds, tests - up to GW_LOCK_SLOTS at once
+#   tools/cpu-lock exclusive <cmd...>   benchmarks - waits for quiet, runs alone
+#
+# Shared jobs that are waiting enter together as one batch, then one exclusive
+# job runs, and so on. Neither kind can starve the other, and a queue of
+# alternating requests does not degrade into running one job at a time.
+set -euo pipefail
+mode=${1:?usage: cpu-lock shared|exclusive cmd...}; shift
+dir=${GW_LOCK_DIR:-${TMPDIR:-/tmp}/ghostwarp-lock}
+slots=${GW_LOCK_SLOTS:-5}
+mkdir -p "$dir"
+exec 7>"$dir/order" 8>"$dir/gate" 9>"$dir/main"
+case $mode in
+  shared)
+    # Take any free slot; the slot bounds load and memory use.
+    while :; do
+      for ((i = 0; i < slots; i++)); do
+        exec 6>"$dir/slot$i"
+        if flock -n 6; then break 2; fi
+      done
+      exec 6>"$dir/slot$((RANDOM % slots))"
+      if flock -w 3 6; then break; fi
+    done
+    flock -s 8; flock -s 9 ;;
+  exclusive)
+    # Only the head of the exclusive queue closes the gate for new shared jobs.
+    exec 6>/dev/null
+    flock -x 7; flock -x 8; flock -x 9 ;;
+  *) echo "cpu-lock: unknown mode '$mode'" >&2; exit 2 ;;
+esac
+exec 7>&- 8>&-
+# The locks live in this shell only, so they are released when the command
+# finishes even if it leaves daemons behind.
+"$@" 6>&- 9>&-

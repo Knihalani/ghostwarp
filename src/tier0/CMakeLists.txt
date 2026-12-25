@@ -1,0 +1,10 @@
+# Module reform. asmjit is optional: without it the back end proposes nothing.
+set(asmjit)
+if(asmjit_FOUND)
+  set(asmjit asmjit::asmjit)
+endif()
+gw_module(tier0 SOURCES tier0.cpp DEPS gw_analysis gw_canonical gw_base EXTERNAL ${asmjit} LLVM)
+if(asmjit_FOUND)
+  target_compile_definitions(gw_tier0 PRIVATE GW_HAVE_ASMJIT=1)
+endif()
+gw_test(tier0 MODULE reform SOURCES tests/contract_test.cpp LIBS gw_tier0 gw_runtime)

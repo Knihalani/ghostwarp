@@ -1,0 +1,24 @@
+#!/usr/bin/env python3
+"""Guard for the contract headers: `check` fails if one differs from docs/frozen-headers.sha256, `update` rewrites the manifest.
+
+Only the integrator runs `update`, after telling every module that includes the header.
+"""
+import hashlib, pathlib, re, sys
+
+root = pathlib.Path(__file__).resolve().parent.parent
+manifest = root / "docs/frozen-headers.sha256"
+cmake = (root / "tests/CMakeLists.txt").read_text()
+listed = re.search(r"gw_header_check\((.*?)\)", cmake, re.S).group(1).split()
+paths = [("include/" if h.startswith("ghostwarp/") else "src/") + h for h in listed]
+paths += [str(p.relative_to(root)) for p in sorted((root / "tests/support").glob("*.h"))]
+now = {p: hashlib.sha256((root / p).read_bytes()).hexdigest() for p in paths}
+
+if sys.argv[1:] == ["update"]:
+    manifest.write_text("".join(f"{h}  {p}\n" for p, h in now.items()))
+elif sys.argv[1:] == ["check"]:
+    want = {p: h for h, p in (line.split() for line in manifest.read_text().splitlines())}
+    bad = [p for p in sorted(now.keys() | want.keys()) if now.get(p) != want.get(p)]
+    if bad:
+        sys.exit("contract headers changed without approval: " + ", ".join(bad))
+else:
+    sys.exit(__doc__)
