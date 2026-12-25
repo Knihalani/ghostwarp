@@ -88,6 +88,6 @@ took=$((EPOCHSECONDS - start + 1))
 if ((freezer)); then
   thaw; trap - EXIT
   kill -KILL "$guard" 2>/dev/null || true
-  echo "$EPOCHSECONDS $((took > 30 ? 30 : took))" >"$dir/v3-last"
+  echo "$EPOCHSECONDS $((took > 120 ? 120 : took))" >"$dir/v3-last"
 fi
 explain "$rc" "$max"
