@@ -20,16 +20,18 @@ int setting(const char* name, int otherwise) {
 struct Launch { Dim3 grid, block; };
 const Launch kLaunches[] = {{{2, 1, 1}, {64, 1, 1}}, {{1, 2, 1}, {7, 5, 2}}, {{2, 2, 1}, {16, 4, 1}}, {{3, 1, 1}, {5, 1, 1}}, {{1, 1, 2}, {33, 3, 1}}, {{2, 3, 1}, {8, 8, 1}},
                             {{1, 1, 1}, {100, 1, 1}}, {{2, 2, 2}, {4, 3, 2}}};
+const Launch kLinear[] = {{{4, 1, 1}, {64, 1, 1}}, {{1, 1, 1}, {100, 1, 1}}, {{31, 1, 1}, {9, 1, 1}}};
 
 void compare(const Features& features, int count, bool with_reference = true) {
   const int first = setting("GW_FUZZ_SEED", 1);
   count = setting("GW_FUZZ_COUNT", count);
   for (int seed = first; seed < first + count; seed++) {
     Features now = features;
+    now.linear_index = features.gid_only && seed % 2;
     now.statements = 3 + seed % 5;  // small kernels are quick, and find as many bugs as large ones
     const RandomKernel k = random_kernel(uint64_t(seed), now);
     if (setting("GW_FUZZ_PRINT", 0)) std::printf("%s\n", k.ir.c_str());
-    const Launch& l = kLaunches[size_t(seed) % std::size(kLaunches)];
+    const Launch& l = now.linear_index ? kLinear[size_t(seed) % std::size(kLinear)] : kLaunches[size_t(seed) % std::size(kLaunches)];
     SCOPED_TRACE("seed " + std::to_string(seed) + " block " + std::to_string(l.block.x) + "x" + std::to_string(l.block.y) + "x" + std::to_string(l.block.z));
     expect_same_everywhere(k, l.grid, l.block, uint64_t(seed), with_reference, size_t(setting("GW_FUZZ_SPECS", 2)));
     if (testing::Test::HasFailure() && !setting("GW_FUZZ_ALL", 0)) return;

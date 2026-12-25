@@ -73,7 +73,7 @@ class Splitter {
       p.kind = is_barrier(*c) ? SuspendPoint::Barrier : is_warp_op(*c) ? SuspendPoint::Warp
                : tile_op(*c).op == TileOp::Strip ? SuspendPoint::Strip : SuspendPoint::Yield;
       p.all_arrive = plan_.all_live_threads(c->getParent());
-      flags_needed_ |= !p.all_arrive || !plan_.item_of(c->getParent()).all_threads();
+      flags_needed_ |= !plan_.all_threads(c->getParent());
       sites_.push_back({c, p});
     }
     if (alone) flags_needed_ = false;

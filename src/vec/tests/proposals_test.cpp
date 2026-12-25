@@ -39,6 +39,9 @@ TEST_P(Proposals, AreGood) {
   EXPECT_TRUE(std::ranges::is_sorted(list, {}, &jit::Proposal::cost));
   EXPECT_TRUE(std::ranges::any_of(list, [](const jit::Proposal& q) { return q.spec.effort <= 1; }));
 
+  // Register blocking is what makes a matrix product fast, whichever way the kernel is written.
+  if (p.gid_only && std::string_view(GetParam().name).starts_with("matmul")) EXPECT_GT(list[0].spec.tile.rows * list[0].spec.tile.parts, 8);
+
   auto run = [&](const jit::Backend& backend, const jit::CompileSpec& spec) {
     auto c = compile_problem(backend, text, info, spec);
     if (!c.ok()) { ADD_FAILURE() << c.error().detail; return 0.0; }
@@ -56,7 +59,8 @@ TEST_P(Proposals, AreGood) {
 }
 
 INSTANTIATE_TEST_SUITE_P(Kernels, Proposals,
-                         testing::Values(Case{"matmul", 100}, Case{"matmul_tiled", 96}, Case{"nbody", 512}, Case{"mandelbrot", 100}, Case{"jacobi", 130}, Case{"stencil", 40},
+                         testing::Values(Case{"matmul", 100}, Case{"matmul_tiled", 96}, Case{"matmul_linear", 100},
+                                         Case{"nbody", 512}, Case{"mandelbrot", 100}, Case{"jacobi", 130}, Case{"stencil", 40},
                                          Case{"reduce", 70000}, Case{"histogram", 70000}),
                          [](const auto& i) { return std::string(i.param.name); });
 

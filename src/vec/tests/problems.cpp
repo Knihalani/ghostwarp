@@ -117,7 +117,7 @@ template <class T> std::function<double()> sum(const T* p, size_t n) {
 
 Problem problem(const std::string& name, int n) {
   auto wave = [](size_t i) { return double((i * 2654435761u >> 12) % 1000) * 0.001; };
-  if (name == "matmul" || name == "matmul_tiled") {
+  if (name == "matmul" || name == "matmul_tiled" || name == "matmul_linear") {
     if (!n) n = 512;
     const size_t s = size_t(n) * n;
     float *a = make<float>(s, wave), *b = make<float>(s, wave), *c = make<float>(s);
@@ -125,7 +125,8 @@ Problem problem(const std::string& name, int n) {
     Problem p{"pppi", {arg(a), arg(b), arg(c), uint64_t(n)}, {blocks, blocks}, {16, 16}, 2.0 * n * n * n, "GFLOP/s"};
     p.checksum = sum(c, s);
     p.outputs = {{c, 4 * s}};
-    if (name != "matmul") p.shared = 2048, p.gid_only = false;
+    if (name == "matmul_tiled") p.shared = 2048, p.gid_only = false;
+    if (name == "matmul_linear") p.grid = {uint32_t((s + 255) / 256)}, p.block = {256};
     return p;
   }
   if (name == "nbody") {

@@ -23,7 +23,7 @@ struct Problem {
   std::vector<std::pair<void*, size_t>> outputs;  // address and bytes
 };
 
-// matmul, matmul_tiled, nbody, mandelbrot, jacobi, stencil, reduce, histogram. n: size, 0 for the usual one. The data lives until the end of the process.
+// matmul, matmul_tiled, matmul_linear, nbody, mandelbrot, jacobi, stencil, reduce, histogram. n: size, 0 for the usual one. The data lives until the end of the process.
 Problem problem(const std::string& name, int n);
 KernelInfo info_of(const Problem& p);
 std::string kernel_text(const std::string& name);

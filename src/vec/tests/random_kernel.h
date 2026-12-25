@@ -16,6 +16,7 @@ inline constexpr int kInputs = 4096, kCounters = 256, kOutputsPerThread = 4;
 
 struct Features {
   bool gid_only = false;      // position only as a global id: free iteration space
+  bool linear_index = false;  // with gid_only: launched along x alone, takes the index apart into row and column
   bool barriers = false;      // barriers, shared memory, reductions
   bool divergent_barriers = false;  // loops in which threads skip barriers by `continue` or leave early
   bool atomics = false;

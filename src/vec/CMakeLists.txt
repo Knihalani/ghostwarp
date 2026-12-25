@@ -2,7 +2,7 @@
 gw_module(vec
   SOURCES
     wfv_backend.cpp scalar_backend.cpp choose.cpp compile.cpp
-    ir_util.cpp tile.cpp prepare.cpp guards.cpp
+    ir_util.cpp tile.cpp prepare.cpp guards.cpp linear_index.cpp agree.cpp
     shape.cpp plan.cpp suspend.cpp
     emitter.cpp emit_ops.cpp emit_position.cpp emit_memory.cpp emit_fields.cpp emit_warp.cpp combine.cpp
     entries.cpp

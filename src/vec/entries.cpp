@@ -8,6 +8,7 @@
 #include <llvm/Transforms/Utils/Cloning.h>
 
 #include "ghostwarp/fastpath.h"
+#include "vec/linear_index.h"
 
 using namespace llvm;
 
@@ -76,6 +77,35 @@ void EntryBuilder::segments(int axis, Loop range, function_ref<void(Loop)> body)
   });
 }
 
+// A range of a linear index consists of the rest of a row, whole rows, and the start of a row.
+void EntryBuilder::pieces(Loop range[3], function_ref<void(Loop[3])> body) {
+  CallInst* rows = nullptr;
+  for (Instruction& i : instructions(*kernel_.f)) if (tile_op(i).op == TileOp::Rows) rows = cast<CallInst>(&i);
+  if (!kernel_.split_rows) return body(range);
+  Value *zero = b_.getInt64(0), *one = b_.getInt64(1);
+  Value* width = rebuild_invariant(b_, rows->getArgOperand(0), launch_, params_);
+  segments(kLinearAxis, range[0], [&](Loop line) {
+    Value* end = b_.CreateBinaryIntrinsic(Intrinsic::smax, line.lo, line.hi);
+    Value *first = b_.CreateUDiv(line.lo, width), *skip = b_.CreateURem(line.lo, width);
+    Value *last = b_.CreateUDiv(end, width), *rest = b_.CreateURem(end, width);
+    Value *starts_inside = b_.CreateICmpNE(skip, zero), *one_row = b_.CreateICmpEQ(first, last);
+    Value* first_whole = b_.CreateAdd(first, b_.CreateZExt(starts_inside, i64_));
+    // The kernel does not look at the real y, but there may be more than one.
+    for_range(b_, range[1].lo, range[1].hi, one, "again", [&](Value*) {
+      for_range(b_, zero, b_.getInt64(3), one, "piece", [&](Value* piece) {
+        Value *head = b_.CreateICmpEQ(piece, zero), *tail = b_.CreateICmpEQ(piece, b_.getInt64(2));
+        auto choose = [&](Value* at_head, Value* whole, Value* at_tail) { return b_.CreateSelect(head, at_head, b_.CreateSelect(tail, at_tail, whole)); };
+        Value* has_tail = b_.CreateNot(b_.CreateAnd(one_row, starts_inside));  // else the head is all there is
+        Loop box[3];
+        box[0] = {choose(skip, zero, zero), choose(b_.CreateSelect(one_row, rest, width), width, b_.CreateSelect(has_tail, rest, zero))};
+        box[1] = {choose(first, first_whole, last), choose(first_whole, last, b_.CreateAdd(last, one))};
+        box[2] = range[2];
+        body(box);
+      });
+    });
+  });
+}
+
 void EntryBuilder::grid_loops(const TileSet& tiles, Loop range[3], GridBody body) {
   const TileConfig& t = tiles.config;
   const int v = t.axis, r = t.rows > 1 ? t.row_axis : v == 0 ? 1 : 0, o = 3 - v - r;
@@ -128,7 +158,9 @@ Function* EntryBuilder::box(const TileSet& tiles) {
     auto bound = [&](uint64_t offset) { return b_.CreateZExt(b_.CreateLoad(i32_, b_.CreateConstInBoundsGEP1_64(b_.getInt8Ty(), f->getArg(2), offset)), i64_); };
     range[a] = {bound(offsetof(GwBox, lo) + 4 * a), bound(offsetof(GwBox, hi) + 4 * a)};
   }
-  if (tiles.suspend.points.empty()) {
+  if (!tiles.suspend.points.empty()) {
+    pieces(range, [&](Loop part[3]) { strips(tiles, part); });
+  } else {
     // Frame: the context of the one tile that runs, then the cache for atomics.
     Value* frame = tiles.context_bytes || tiles.combine ? field(worker_, offsetof(WorkerCtx, frame), ptr_, "frame") : nullptr;
     Value* cache = tiles.combine ? b_.CreateConstInBoundsGEP1_64(b_.getInt8Ty(), frame, tiles.context_bytes) : nullptr;
@@ -137,12 +169,12 @@ Function* EntryBuilder::box(const TileSet& tiles) {
       for (Loop& r : range) threads = b_.CreateMul(threads, b_.CreateSub(r.hi, r.lo));
       open_combine_cache(b_, cache, threads);
     }
-    grid_loops(tiles, range, [&](ArrayRef<Value*> pos, Value* count, Value* rows, bool full) {
-      tile(full ? tiles.full : tiles.masked, tiles.context_bytes ? frame : nullptr, cache, nullptr, pos, {}, nullptr, count, rows);
+    pieces(range, [&](Loop part[3]) {
+      grid_loops(tiles, part, [&](ArrayRef<Value*> pos, Value* count, Value* rows, bool full) {
+        tile(full ? tiles.full : tiles.masked, tiles.context_bytes ? frame : nullptr, cache, nullptr, pos, {}, nullptr, count, rows);
+      });
     });
     if (cache) flush_combine_cache(b_, *tiles.combine, cache);
-  } else {
-    strips(tiles, range);
   }
   b_.CreateRetVoid();
   return f;
@@ -153,9 +185,31 @@ uint32_t EntryBuilder::strip_frame_per_thread(const TileSet& tiles) {
   return uint32_t(2 * (tiles.context_bytes + 4 + tiles.config.threads() - 1) / tiles.config.threads());
 }
 
-// Cache blocking: all tiles of the box run to the end of the strip, then all run through the next one. Narrow boxes have more tiles than strip_frame_per_thread()
-// accounts for. There one tile after the other runs to its end, which needs one context only.
+// Stripping pays when what all tiles read in one strip stays in the L2 cache. Suppose that every thread along an axis of the tile reads four bytes of its own per
+// iteration, as in a matrix product: then as many threads along an axis may take turns as strips of theirs fit into a quarter of the cache.
 void EntryBuilder::strips(const TileSet& tiles, Loop range[3]) {
+  constexpr uint64_t kQuarter = 512 * 1024;
+  const TileConfig& t = tiles.config;
+  const uint64_t threads = std::max<uint64_t>(kQuarter / (4 * spec_.strip), 1);
+  auto blocks_along = [&](int axis, int step, function_ref<void(Loop)> body) {
+    Value* size = b_.getInt64(alignTo(threads, uint64_t(step)));
+    for_range(b_, range[axis].lo, range[axis].hi, size, "cache.block", [&](Value* at) {
+      body({at, b_.CreateBinaryIntrinsic(Intrinsic::smin, b_.CreateAdd(at, size), range[axis].hi)});
+    });
+  };
+  const int other = t.rows > 1 ? t.row_axis : t.axis == 0 ? 1 : 0;
+  blocks_along(t.axis, t.width(), [&](Loop lanes) {
+    blocks_along(other, t.rows, [&](Loop rows) {
+      Loop part[3] = {range[0], range[1], range[2]};
+      part[t.axis] = lanes, part[other] = rows;
+      turns(tiles, part);
+    });
+  });
+}
+
+// All tiles of the box run to the end of the strip, then all run through the next one. Narrow boxes have more tiles than strip_frame_per_thread()
+// accounts for. There one tile after the other runs to its end, which needs one context only.
+void EntryBuilder::turns(const TileSet& tiles, Loop range[3]) {
   const TileConfig& t = tiles.config;
   Value *count = b_.getInt64(1), *threads = b_.getInt64(1);
   for (int a = 0; a < 3; a++) {
@@ -389,8 +443,10 @@ Function* EntryBuilder::inlined(const TileSet& tiles, const analysis::KernelSumm
   }
   Loop range[3];
   for (int a = 0; a < 3; a++) range[a] = {b_.getInt64(0), extent[a]};
-  grid_loops(tiles, range, [&](ArrayRef<Value*> pos, Value* count, Value* rows, bool full) {
-    tile(full ? tiles.full : tiles.masked, nullptr, nullptr, nullptr, pos, {}, nullptr, count, rows);
+  pieces(range, [&](Loop part[3]) {
+    grid_loops(tiles, part, [&](ArrayRef<Value*> pos, Value* count, Value* rows, bool full) {
+      tile(full ? tiles.full : tiles.masked, nullptr, nullptr, nullptr, pos, {}, nullptr, count, rows);
+    });
   });
   if (kernel_.has_fp) if_then(b_, differs, [&] { load_mode(theirs); });
   b_.CreateRet(b_.getInt32(1));

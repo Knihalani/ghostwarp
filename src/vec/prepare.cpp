@@ -43,6 +43,7 @@
 #include <map>
 
 #include "vec/guards.h"
+#include "vec/linear_index.h"
 #include "vec/shape.h"
 
 using namespace llvm;
@@ -670,7 +671,15 @@ PreparedKernel prepare(Function& f, const KernelInfo& info, const jit::CompileSp
   if (options.vectorise) {
     const bool clip = options.clip && k.grid_space;
     if (clip) clip_guards(f);  // before InstCombine merges the comparisons of a guard
+    const bool may_split = options.split_rows && k.grid_space;
+    k.split_rows = may_split && split_linear_index(f);
+    if (k.split_rows && clip) clip_guards(f);
     clean_up(f, spec.effort, passes);
+    if (may_split && !k.split_rows && split_linear_index(f)) {  // some divisions can be seen only now
+      k.split_rows = true;
+      if (clip) clip_guards(f);
+      clean_up(f, spec.effort, passes);
+    }
     if (clip) clip_guards(f);
     if (options.unroll_budget) unroll_fully(f, options.unroll_budget, passes);
     if (options.strip && k.grid_space) insert_strips(f, options.strip, passes);
@@ -751,6 +760,13 @@ bool launch_invariant(const Value* v) {
   if (const auto* l = dyn_cast<LoadInst>(i)) return l->hasMetadata(LLVMContext::MD_invariant_load) && !l->isVolatile() && launch_invariant(l->getPointerOperand());
   if (isa<PHINode>(i) || i->mayReadOrWriteMemory() || i->isTerminator() || isa<AllocaInst>(i)) return false;
   if (isa<CallInst>(i) && !isa<IntrinsicInst>(i)) return false;
+  // It may be computed where the kernel has not yet found out that the divisor is zero.
+  if (i->isIntDivRem()) {
+    const Value* by = i->getOperand(1);
+    const auto* c = dyn_cast<ConstantInt>(by);
+    const bool is_signed = i->getOpcode() == Instruction::SDiv || i->getOpcode() == Instruction::SRem;
+    if (c ? c->isZero() || c->isMinusOne() : is_signed || !isKnownNonZero(by, i->getModule()->getDataLayout())) return false;
+  }
   return all_of(i->operands(), [](const Value* o) { return isa<Function>(o) || launch_invariant(o); });
 }
 

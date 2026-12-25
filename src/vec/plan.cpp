@@ -161,6 +161,13 @@ BasicBlock* Plan::mask_leader(BasicBlock* bb) const {
   return leader;
 }
 
+bool Plan::all_threads(const BasicBlock* bb) const {
+  const Level* level = &level_of(bb);
+  for (int index = where_.lookup(bb).second; level; index = level->index_in_parent, level = level->parent)
+    if (level->divergent || !level->items[index].all_threads()) return false;
+  return true;
+}
+
 bool Plan::all_live_threads(const BasicBlock* bb) const {
   const Level* level = &level_of(bb);
   int index = where_.lookup(bb).second;

@@ -49,10 +49,13 @@ class EntryBuilder {
   llvm::CallInst* tile(llvm::Function* f, llvm::Value* context, llvm::Value* aux, llvm::Value* state, llvm::ArrayRef<llvm::Value*> pos,
                        llvm::ArrayRef<llvm::Value*> block, llvm::Value* shared, llvm::Value* count, llvm::Value* rows);
   void segments(int axis, Loop range, llvm::function_ref<void(Loop)> body);
+  // Calls `body` for the part of the box that the kernel wants: all of it, or one box of columns and rows after the other for split_linear_index().
+  void pieces(Loop range[3], llvm::function_ref<void(Loop[3])> body);
   // Calls `body` for each tile of a box. `rows` threads of the row axis and `count` lanes are inside; if `full`, all are.
   using GridBody = llvm::function_ref<void(llvm::ArrayRef<llvm::Value*> pos, llvm::Value* count, llvm::Value* rows, bool full)>;
   void grid_loops(const TileSet& tiles, Loop range[3], GridBody body);
   void strips(const TileSet& tiles, Loop range[3]);
+  void turns(const TileSet& tiles, Loop range[3]);
   // Calls `body` for each tile of a block with its number, position, and number of lanes and rows (null: full).
   using TileBody = llvm::function_ref<void(llvm::Value* number, llvm::ArrayRef<llvm::Value*> pos, llvm::Value* count, llvm::Value* rows)>;
   void block_loops(const TileSet& tiles, TileBody body);

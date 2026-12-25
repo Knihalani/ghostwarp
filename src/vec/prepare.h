@@ -10,6 +10,7 @@ struct PrepareOptions {
   bool fold_grid = true;     // express positions as global ids where possible (never done for kernels that are not free iteration spaces)
   int unroll_budget = 0;     // > 0: unroll loops with constant trip counts fully while the kernel stays below this many instructions (whole-block tiles)
   int strip = 0;             // > 0: gw.vec.strip after every so many iterations of loops that all threads of the launch run equally often. Only with Space::Grid
+  bool split_rows = false;   // split_linear_index(). Only with Space::Grid
   bool clip = true;          // leave guards around the whole kernel to the loops around the tiles (guards.h). Only with Space::Grid
 };
 
@@ -21,6 +22,7 @@ struct PrepareOptions {
 struct PreparedKernel {
   llvm::Function* f = nullptr;
   bool grid_space = false;
+  bool split_rows = false;             // the global ids x and y are column and row of the linear index that the launch calls x
   bool has_barrier = false;
   bool has_strips = false;
   bool has_warp_ops = false;           // operations between the lanes of a warp

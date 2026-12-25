@@ -29,6 +29,7 @@ class Evaluator {
       set(analysis::kCtaid + a, gid[a] / std::max(1u, block[a]));
     }
   }
+  int64_t symbol(int which) const { return slots_ + which; }
   // `iterations`, if given, is multiplied by the trip counts of all loops in the expression.
   std::optional<int64_t> operator()(const Expr& e, double* iterations = nullptr) const {
     auto fold = [&](auto combine) -> std::optional<int64_t> {
@@ -84,6 +85,17 @@ struct AxisCost {
   double written = 0;     // bytes per thread of stores that fill memory without gaps
 };
 
+// The global id x divided by something in an address: the kernel computes row and column itself, see linear_index.h. Returns the length of a row, or 0.
+int64_t row_length(const Expr& e, const Evaluator& eval) {
+  if ((e.kind == Expr::UDiv || e.kind == Expr::SDiv) && e.s.size() == 2) {
+    const Expr* index = &e.s[0];
+    while ((index->kind == Expr::SExt || index->kind == Expr::ZExt || index->kind == Expr::Trunc) && !index->s.empty()) index = &index->s[0];
+    if (index->kind == Expr::Sym && index->c == eval.symbol(analysis::kGid)) return eval(e.s[1]).value_or(0);
+  }
+  for (const Expr& s : e.s) if (const int64_t n = row_length(s, eval)) return n;
+  return 0;
+}
+
 int lanes_for(const analysis::KernelSummary& s, bool wide) {
   // Registers hold 16 floats. Wider elements take two registers per value, which is what `parts` would do anyway.
   uint32_t widest = 1;
@@ -94,6 +106,24 @@ int lanes_for(const analysis::KernelSummary& s, bool wide) {
 
 }  // namespace
 
+double instructions_per_thread(const KernelInfo& info, const analysis::KernelSummary& summary, const GwLaunch& launch, std::span<const Range> globals) {
+  constexpr double kUnknownTrips = 32;
+  Evaluator eval(info, launch, globals);
+  const uint32_t middle[3] = {launch.grid[0] * launch.block[0] / 2, launch.grid[1] * launch.block[1] / 2, launch.grid[2] * launch.block[2] / 2};
+  eval.place_thread(launch.block, middle);
+  const double least = std::max(8u, summary.instructions);
+  if (const auto n = eval(summary.cost); n && *n > 0) return std::max(least, double(*n));
+  double sum = least;
+  std::vector<double> passes;  // through the body of the current loop at each depth
+  for (const analysis::LoopFacts& l : summary.loops) {
+    const auto trips = eval(l.trips);
+    passes.resize(l.depth - 1, 1);
+    passes.push_back((passes.empty() ? 1 : passes.back()) * (trips ? std::max<double>(0, double(*trips)) : kUnknownTrips));
+    sum += passes.back() * l.body_cost;
+  }
+  return sum;
+}
+
 std::vector<jit::Proposal> choose_tiles(const KernelInfo& info, const analysis::KernelSummary& summary, const GwLaunch& launch, std::span<const Range> globals,
                                         const jit::CompileSpec& base) {
   const bool free = info.free_iteration_space(), wide = base.isa >= Isa::Avx512Base;
@@ -103,13 +133,22 @@ std::vector<jit::Proposal> choose_tiles(const KernelInfo& info, const analysis::
 
   // ---- the vector axis: the one along which memory is contiguous
   Evaluator eval(info, launch, globals);
+  const bool linear = free && info.gid_only && extent[1] == 1;
+  int64_t row = 0;
+  if (linear) for (const analysis::Access& access : summary.footprint.accesses) if (!row) row = row_length(access.offset, eval);
+  const bool split = row >= 4 * lanes && row <= extent[0];
+  if (split) extent[1] = uint32_t((extent[0] + row - 1) / row), extent[0] = uint32_t(row);
+  auto place = [&](const uint32_t at[3]) {
+    const uint32_t gid[3] = {split ? at[1] * uint32_t(row) + at[0] : at[0], split ? 0 : at[1], at[2]};
+    eval.place_thread(launch.block, gid);
+  };
   AxisCost cost[3];
   double iterations_max = 1;
   bool strided_loop = false;           // some thread walks through memory in steps of more than a cache line
   const uint32_t origin[3] = {extent[0] / 2, extent[1] / 2, extent[2] / 2};
   for (const analysis::Access& access : summary.footprint.accesses) {
     double iterations = 1;
-    eval.place_thread(launch.block, origin);
+    place(origin);
     const auto here = eval(access.offset, &iterations);
     iterations_max = std::max(iterations_max, iterations);
     for (const Expr& e : access.offset.s) {
@@ -122,7 +161,7 @@ std::vector<jit::Proposal> choose_tiles(const KernelInfo& info, const analysis::
       uint32_t next[3] = {origin[0], origin[1], origin[2]};
       next[a] = next[a] + 1 < extent[a] ? next[a] + 1 : next[a] - 1;
       const int64_t sign = next[a] > origin[a] ? 1 : -1;
-      eval.place_thread(launch.block, next);
+      place(next);
       const auto there = eval(access.offset);
       double per_thread = 1.5;                                            // gather, scatter, or one at a time
       if (here && there) {
@@ -147,7 +186,7 @@ std::vector<jit::Proposal> choose_tiles(const KernelInfo& info, const analysis::
 
   // ---- shapes
   std::vector<jit::Proposal> list;
-  const double instructions = std::max(8u, summary.instructions);
+  const double instructions = std::max(8u, summary.instructions), executed = instructions_per_thread(info, summary, launch, globals);
   auto propose = [&](int parts, int rows, bool whole, int effort, double relative_cost, int per_register = 0) {
     const int lanes = per_register ? per_register : usual_lanes;
     jit::Proposal p;
@@ -155,8 +194,10 @@ std::vector<jit::Proposal> choose_tiles(const KernelInfo& info, const analysis::
     p.spec.tile = {uint8_t(lanes), uint8_t(parts), uint8_t(rows), uint8_t(axis), uint8_t(row_axis), whole};
     if (!free) p.spec.block = {launch.block[0], launch.block[1], launch.block[2]};
     p.spec.effort = uint8_t(effort);
-    const double per_thread = instructions * std::sqrt(iterations_max) * 0.3 / lanes + cost[axis].accesses * 0.2;  // ns, very roughly
-    p.cost = per_thread * relative_cost;
+    // The summary shows divisions in addresses only, but it does no harm to ask. The quick version stays as it is, in case that the rows are very short.
+    if (linear && effort > 0 && (split || row == 0)) p.spec.loop_mode = kSplitRows;
+    else if (split) p.spec.tile.axis = 0, p.spec.tile.row_axis = 1;
+    p.cost = (executed * kVectorNs / lanes + cost[axis].accesses * kScalarNs) * relative_cost;
     const double size = instructions * (effort ? 2 : 1) * (whole ? std::max(4.0, double(parts * rows) / 2) : parts * rows);
     p.compile_us = 4000 + size * (effort >= 2 ? 40 : 20);
     list.push_back(p);
@@ -204,7 +245,7 @@ std::vector<jit::Proposal> choose_tiles(const KernelInfo& info, const analysis::
   const double threads_in_all = double(extent[0]) * extent[1] * extent[2];
   if (cost[axis].written * threads_in_all > 4 * (1 << 20)) propose(2, 1, false, 2, 0.98)->spec.nt = true;
   // Atomics that hit few addresses often are collected; if they are spread widely, that is wasted.
-  if (info.uses_atomics && info.gid_only) propose(2, 1, false, 2, 1.05)->spec.loop_mode = kDirectAtomics;
+  if (info.uses_atomics && info.gid_only) propose(2, 1, false, 2, 1.05)->spec.loop_mode |= kDirectAtomics;
   std::stable_sort(list.begin(), list.end(), [](const jit::Proposal& a, const jit::Proposal& b) { return a.cost < b.cost; });
   if (list.size() > 8) list.resize(8);
   return list;

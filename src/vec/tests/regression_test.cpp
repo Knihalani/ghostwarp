@@ -6,6 +6,7 @@
 #include <sstream>
 
 #include "run_kernel.h"
+#include "vec/compile.h"
 #include "vec/vec.h"
 
 namespace gw::vec {
@@ -29,6 +30,13 @@ TEST(Regression, BarrierSkippedBySome) {
 TEST(Regression, PrivateArrayEarlyReturn) {
   const RandomKernel k = load("private_array_early_return", {.atomics = true});
   for (uint64_t seed = 1; seed <= 3; seed++) expect_same_everywhere(k, {7, 1, 1}, {128, 1, 1}, seed, true, 2);
+}
+
+TEST(Regression, BarrierLoopAfterReturn) {
+  RandomKernel k = load("barrier_loop_after_return", {.barriers = true});
+  k.info.uses_shared = true;
+  k.info.static_shared = 4096;
+  for (uint64_t seed = 1; seed <= 2; seed++) expect_same_everywhere(k, {3, 1, 1}, {seed == 1 ? 40u : 33u, 1, 1}, seed, true, 2);
 }
 
 // Threads take pieces of a buffer with an atomic counter. The order is free, but the pieces must be disjoint and without gaps.
@@ -101,6 +109,35 @@ TEST(Regression, AddressSpaces) {
   one.tile = {1, 1, 1, 0, 1, false};
   check(*make_scalar_backend(), one);
   for (const jit::CompileSpec& spec : all_specs(k, {35, 1, 1})) check(*make_wfv_backend(), spec);
+}
+
+// Kernels that find their row and column themselves, for widths of all kinds: known and unknown, longer than the launch, shorter than a register, negative.
+TEST(Regression, LinearIndex) {
+  const RandomKernel pattern = load("linear_index", {.gid_only = true});
+  const Dim3 grid{9, 2, 1}, block{67, 1, 1};
+  int number = 0;
+  for (const char* width : {"add i32 %n, 0", "sub i32 0, %n", "sub i32 %n, 40", "mul i32 %n, 50", "add i32 0, 37", "add i32 0, 64", "and i32 %n, 7"}) {
+    RandomKernel k = pattern;
+    k.ir.replace(k.ir.find("WIDTH\n"), 5, width);
+    KernelRun runner(k, grid, block, uint64_t(++number));
+    std::string error;
+    jit::CompileSpec one;
+    one.backend = jit::BackendId::Scalar;
+    one.isa = isa();
+    one.tile = {1, 1, 1, 0, 1, false};
+    const Outputs want = runner.run(*make_scalar_backend(), one, Through::Blocks, &error);
+    ASSERT_EQ(error, "");
+    std::vector<jit::CompileSpec> specs = all_specs(k, block);
+    std::rotate(specs.begin(), specs.begin() + number % std::ptrdiff_t(specs.size()), specs.end());
+    specs.resize(3);
+    for (jit::CompileSpec& spec : specs) {
+      spec.loop_mode = kSplitRows;
+      if (number % 2) spec.guards = runner.guards();
+      const Outputs got = runner.run(*make_wfv_backend(), spec, Through::Box, &error);
+      EXPECT_EQ(error, "") << width << ", " << describe(spec);
+      EXPECT_EQ(got.difference(want), "") << width << ", " << describe(spec);
+    }
+  }
 }
 
 // To reduce a kernel that goes wrong: GW_VEC_KERNEL=file.ll [GW_VEC_BLOCK=35 GW_VEC_SEED=1 GW_VEC_SPEC=0] test_vec_regression --gtest_filter=*KernelFromFile

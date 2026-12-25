@@ -15,6 +15,7 @@ class Generator {
 
   RandomKernel run() {
     prologue();
+    if (f_.early_return && chance(20)) leave();  // what follows is executed by all that are left, but not by the whole tile
     block(f_.statements, 0);
     if (!terminated_) br("finish");
     label("finish");
@@ -102,8 +103,13 @@ class Generator {
     }
     line("%nt = mul i32 " + op("mul", "%ntidx", "%ntidy") + ", %ntidz");
     if (f_.gid_only) {
-      line("%g = add i32 " + op("mul", op("add", op("mul", "%gz", "%wy"), "%gy"), "%wx") + ", %gx");
+      line("%g = add i32 " + (f_.linear_index ? string("0") : op("mul", op("add", op("mul", "%gz", "%wy"), "%gy"), "%wx")) + ", %gx");
       line("%lt = add i32 %gx, 0");
+      if (f_.linear_index) {
+        const string width = op("add", op("and", "%n", "63"), "1");
+        set("i32", "c", op("srem", "%gx", width));
+        set("i32", "d", op("sdiv", "%gx", width));
+      }
     } else {
       line("%lt = add i32 " + op("mul", op("add", op("mul", "%tidz", "%ntidy"), "%tidy"), "%ntidx") + ", %tidx");
       const string b = op("add", op("mul", op("add", op("mul", "%ctaidz", "%nctaidy"), "%ctaidy"), "%nctaidx"), "%ctaidx");
@@ -113,8 +119,10 @@ class Generator {
     for (const char* v : {"%out", "%fout"}) for (int k = 0; k < kOutputsPerThread; k++) store("i32", "0", address(v, index(at, k)));
     set("i32", "a", "%g");
     set("i32", "b", value("load i32, ptr " + address("%in", op("and", "%g", "4095")) + ", align 4"));
-    set("i32", "c", op("add", op("mul", "%lt", "3"), "%gy"));
-    set("i32", "d", "%u");
+    if (!f_.linear_index) {
+      set("i32", "c", op("add", op("mul", "%lt", "3"), "%gy"));
+      set("i32", "d", "%u");
+    }
     set("float", "x", value("load float, ptr " + address("%fin", op("and", "%g", "4095")) + ", align 4"));
     set("float", "y", value("sitofp i32 %gx to float"));
     set("float", "z", "0.5");

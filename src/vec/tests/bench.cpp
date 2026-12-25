@@ -25,6 +25,7 @@
 #include "problems.h"
 #include "runtime/pool.h"
 #include "support/backend_check.h"
+#include "vec/compile.h"
 #include "vec/vec.h"
 
 using namespace gw;
@@ -45,6 +46,7 @@ jit::CompileSpec parse_shape(const std::string& s, const KernelInfo& info, const
   if (!info.free_iteration_space()) spec.block = p.block;
   spec.contract = GW_CONTRACT_REASSOC;
   spec.effort = 2;
+  if (info.gid_only) spec.loop_mode = kSplitRows;
   spec.entries = jit::kBlocks | (info.free_iteration_space() ? jit::kBox : 0);
   if (const char* s2 = std::getenv("GW_BENCH_STRIP")) spec.strip = uint16_t(std::atoi(s2));
   return spec;

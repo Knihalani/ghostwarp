@@ -6,6 +6,7 @@
 #include <llvm/IR/PatternMatch.h>
 #include <llvm/Transforms/Utils/BasicBlockUtils.h>
 
+#include "vec/linear_index.h"
 #include "vec/prepare.h"
 #include "vec/tile.h"
 
@@ -21,7 +22,7 @@ bool just_returns(const BasicBlock* bb) { return isa<ReturnInst>(bb->front()); }
 bool no_effects(const BasicBlock& bb) {
   for (const Instruction& i : bb) {
     const TileOpInfo op = tile_op(i);
-    if (op.op == TileOp::Clip || op.op == TileOp::Gid || isa<AllocaInst>(i)) continue;
+    if (op.op == TileOp::Clip || op.op == TileOp::Rows || op.op == TileOp::Gid || isa<AllocaInst>(i)) continue;
     if (i.mayHaveSideEffects()) return false;
   }
   return true;
@@ -156,7 +157,7 @@ class Clipper {
 
   Function& f_;
   Builder b_;
-  bool hole_[3] = {false, false, false};
+  bool hole_[kLinearAxis + 1] = {};  // by axis
 };
 
 }  // namespace

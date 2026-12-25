@@ -287,7 +287,7 @@ void Emitter::tile_operation(CallInst& c, TileOpInfo op, const Mask& m) {
     case TileOp::Gid: case TileOp::Thread: case TileOp::Lane: return position(c);
     case TileOp::Private:
       return set_scalar(c, [&](int) { return b_.CreateConstInBoundsGEP1_64(b_.getInt8Ty(), out_->getArg(kContextArg), options_.private_offset); });
-    case TileOp::Clip: case TileOp::Strip: return;
+    case TileOp::Clip: case TileOp::Rows: case TileOp::Strip: return;
     case TileOp::State: return set_scalar(c, [&](int) { return out_->getArg(kStateArg); });
     case TileOp::All:
       return set_scalar(c, [&](int) -> Value* {

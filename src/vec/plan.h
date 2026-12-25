@@ -26,7 +26,7 @@ struct Item {
   int index = 0;                       // position in Level::items
   llvm::SmallVector<int, 4> pending;   // sorted indices of items at the same level
   int meets = 0;                       // the next item to which all threads come that are here, in this iteration; Level::left() if there is none
-  bool all_threads() const { return pending.empty(); }
+  bool all_threads() const { return pending.empty(); }  // that are in the loop
 };
 
 // The body of a loop, or of the function.
@@ -63,6 +63,8 @@ class Plan {
 
   // `bb` ends with a barrier: all threads that will ever come to a barrier again execute `bb` together.
   bool all_live_threads(const llvm::BasicBlock* bb) const;
+  // No thread of the tile is anywhere else while `bb` is executed: neither in another block of the same loop, nor behind it, nor has any thread returned.
+  bool all_threads(const llvm::BasicBlock* bb) const;
   llvm::BasicBlock* return_block() const { return return_; }
 
  private:

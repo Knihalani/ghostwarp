@@ -5,8 +5,9 @@
 
 namespace gw::vec {
 
-// CompileSpec::loop_mode of wfv. 1: device atomics without the cache of combine.h, for targets that are spread widely.
-inline constexpr uint8_t kDirectAtomics = 1;
+// Bits of CompileSpec::loop_mode for wfv.
+inline constexpr uint8_t kDirectAtomics = 1;  // device atomics without the cache of combine.h, for targets that are spread widely
+inline constexpr uint8_t kSplitRows = 2;      // go through rows and columns if the kernel computes them from a linear index, see linear_index.h
 
 // Produces all entries of `spec` that are possible for the kernel. `one_thread`: tiles of a single thread. Never throws.
 Expected<jit::Emitted> compile(jit::BackendInput in, const jit::CompileSpec& spec, bool one_thread);

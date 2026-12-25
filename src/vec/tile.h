@@ -71,6 +71,7 @@ enum class TileOp : uint8_t {
   Private,   // gw.vec.private: ptr (): private memory of the tile
   All,       // gw.vec.all: i1 (i1): true for all active threads of the tile
   Clip,      // gw.vec.clip: void (i32 axis, i64 lo, i64 hi, ...): a thread does something only if its global id lies in one of the half-open intervals
+  Rows,      // gw.vec.rows: void (i64 width): the global ids x and y are column and row of a linear index, see linear_index.h
   Strip,     // gw.vec.strip: void (): threads may be suspended here, to let others catch up (cache blocking)
   // Made by split_at_suspensions() and remove_barriers(); `index` is part of the name.
   State,       // gw.vec.state: i32 (): the state that the tile was called with

@@ -1,5 +1,8 @@
 #include "vec/compile.h"
 
+#include <llvm/Analysis/LoopInfo.h>
+#include <llvm/IR/Dominators.h>
+#include <llvm/IR/InstIterator.h>
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/Target/TargetMachine.h>
@@ -13,6 +16,7 @@
 
 #include "jit/canonical.h"
 #include "mathlib/mathlib.h"
+#include "vec/agree.h"
 #include "vec/entries.h"
 #include "vec/plan.h"
 #include "vec/prepare.h"
@@ -43,7 +47,7 @@ class Compiler {
     PrepareOptions options;
     options.vectorise = !one_thread_;
     if (!one_thread_ && spec_.tile.whole_block) options.unroll_budget = 600;
-    if (!one_thread_ && info_.gid_only) options.strip = spec_.strip;
+    if (!one_thread_ && info_.gid_only) options.strip = spec_.strip, options.split_rows = spec_.loop_mode & kSplitRows;
     PreparedKernel kernel = prepare(*in_.kernel, info_, spec_, options, passes_);
     EntryBuilder entries(m_, kernel, info_, spec_, in_.symbol_prefix, passes_);
 
@@ -53,10 +57,8 @@ class Compiler {
       out_.box = box->getName();
       out_.blocks = entries.blocks_of_boxes(box)->getName();
       note_frame(uint32_t(tiles.context_bytes + (tiles.combine ? kCombineBytes : 0)), 0);
-      if (kernel.has_strips) {
-        out_.traits.frame_per_call_thread = EntryBuilder::strip_frame_per_thread(tiles);
-        ask_for_chunks(tiles.config);
-      }
+      if (kernel.has_strips) out_.traits.frame_per_call_thread = EntryBuilder::strip_frame_per_thread(tiles);
+      ask_for_chunks(kernel, tiles.config);
       if ((spec_.entries & jit::kInline) && !tiles.context_bytes && !info_.host_visible_effects && !calls_runtime(*kernel.f)) {
         if (Function* f = entries.inlined(tiles, *in_.summary)) out_.inlined = f->getName();
       }
@@ -140,7 +142,7 @@ class Compiler {
       plan = std::make_unique<Plan>(*f, *shapes);
     }
     set.config = config;
-    if (config.space == Space::Grid && !one_thread_ && set.suspend.points.empty() && spec_.loop_mode != kDirectAtomics) {
+    if (config.space == Space::Grid && !one_thread_ && set.suspend.points.empty() && !(spec_.loop_mode & kDirectAtomics)) {
       set.combine = combinable(*f, spec_.contract & GW_CONTRACT_REASSOC);
     }
     set.context_bytes = private_bytes + set.suspend.context_bytes;
@@ -165,8 +167,17 @@ class Compiler {
     const bool one = config.threads() == 1;
     const bool always_full = one || (config.whole_block && config.space == Space::Block && int(config.block[config.axis]) == config.width());
     const bool never_full = !one && (config.space == Space::List || (config.whole_block && !always_full) || spec_.effort == 0);
-    if (!never_full) set.full = emit(false);
     if (!always_full) set.masked = emit(true);
+    if (!never_full) {
+      constexpr int kCopies = 1500;  // instructions for a tile, in registers
+      if (spec_.effort > 0 && !one && set.suspend.points.empty()) {
+        plan.reset(), shapes.reset();
+        copy_agreeing_paths(*f, config, kCopies / (config.parts * config.rows), passes_);
+        shapes = std::make_unique<ShapeAnalysis>(*f, config, nullptr);
+        plan = std::make_unique<Plan>(*f, *shapes);
+      }
+      set.full = emit(false);
+    }
     if (one) set.masked = set.full;
     plan.reset(), shapes.reset();
     f->eraseFromParent();
@@ -185,7 +196,7 @@ class Compiler {
   }
 
   void add_threads(Function& f, PrepareOptions options) {
-    options.clip = false;
+    options.clip = options.split_rows = false;
     options.strip = 0;
     PreparedKernel kernel = prepare(f, info_, spec_, options, passes_);
     TileConfig t = grid_tile();
@@ -199,7 +210,7 @@ class Compiler {
     f.eraseFromParent();
   }
   void add_log(Function& f, PrepareOptions options) {
-    options.clip = false;
+    options.clip = options.split_rows = false;
     options.strip = 0;
     PreparedKernel kernel = prepare(f, info_, spec_, options, passes_);
     // Threads would read what was there before instead of what they have stored.
@@ -212,21 +223,25 @@ class Compiler {
     f.eraseFromParent();
   }
 
-  static bool calls_runtime(const Function& f) {
-    for (const BasicBlock& bb : f) {
-      for (const Instruction& i : bb) if (callee_name(i).starts_with("gw_rt_") || intrinsic(i).id == ir::Intr::Trap) return true;
+  // Threads with loops make calls long enough for a few rows of tiles each: more would be harder to distribute, and others would split tiles. Not with strips,
+  // where many rows should share what is in the cache.
+  void ask_for_chunks(const PreparedKernel& kernel, const TileConfig& t) {
+    if (t.rows == 1 || kernel.has_strips || !has_loops(*kernel.f)) return;
+    const uint32_t rows = uint32_t(2 * t.rows);
+    if (!kernel.split_rows) {
+      out_.traits.chunk[t.row_axis] = rows;
+      return;
     }
-    return false;
+    if (t.row_axis != 1) return;
+    // Whole rows of a linear index, if their length is known.
+    for (const Instruction& i : instructions(*kernel.f)) {
+      if (tile_op(i).op != TileOp::Rows) continue;
+      if (auto* c = dyn_cast<ConstantInt>(i.getOperand(0)); c && c->getZExtValue() < (1u << 24)) out_.traits.chunk[0] = uint32_t(c->getZExtValue()) * rows;
+    }
   }
-
-  // Stripping pays when what all tiles of a call read in one strip stays in the L2 cache. Suppose that every thread along an axis of the tile reads four bytes of
-  // its own per iteration, as in a matrix product: an axis may then have as many threads as strips of theirs fit into a quarter of the cache.
-  void ask_for_chunks(const TileConfig& t) {
-    constexpr uint32_t kQuarter = 512 * 1024;
-    const uint32_t threads = std::max(kQuarter / (4u * spec_.strip), 1u);
-    auto rounded = [&](int step) { return uint32_t(std::max<uint64_t>(alignTo(threads, step), step)); };
-    out_.traits.chunk[t.axis] = rounded(t.width());
-    if (t.rows > 1) out_.traits.chunk[t.row_axis] = rounded(t.rows);
+  static bool has_loops(Function& f) {
+    DominatorTree dt(f);
+    return !LoopInfo(dt).empty();
   }
 
   void note_frame(uint32_t fixed, uint32_t per_block_thread) {

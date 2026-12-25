@@ -2,6 +2,7 @@
 
 #include <llvm/Analysis/CGSCCPassManager.h>
 #include <llvm/Analysis/LoopAnalysisManager.h>
+#include <llvm/IR/InstIterator.h>
 #include <llvm/IR/Instructions.h>
 #include <llvm/Passes/PassBuilder.h>
 #include <llvm/Target/TargetMachine.h>
@@ -108,6 +109,9 @@ ir::IntrInfo intrinsic(const Instruction& i) {
   return n.starts_with("gw.") ? ir::parse(std::string_view(n.data(), n.size())) : ir::IntrInfo{};
 }
 
+bool calls_runtime(const Function& f) {
+  return any_of(instructions(f), [](const Instruction& i) { return callee_name(i).starts_with("gw_rt_") || intrinsic(i).id == ir::Intr::Trap; });
+}
 bool is_barrier(const Instruction& i) {
   const ir::Intr id = intrinsic(i).id;
   return id == ir::Intr::Barrier || id == ir::Intr::BarrierPopc || id == ir::Intr::BarrierAnd || id == ir::Intr::BarrierOr;

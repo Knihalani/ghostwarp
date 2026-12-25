@@ -16,6 +16,7 @@
 #include "runtime/pool.h"
 #include "support/backend_check.h"
 #include "support/reference.h"
+#include "vec/compile.h"
 #include "vec/vec.h"
 
 namespace gw::vec {
@@ -246,6 +247,7 @@ void expect_same_everywhere(const RandomKernel& k, Dim3 grid, Dim3 block, uint64
     setenv("GW_VEC_GUARD_COST", kGuardCosts[n % 3], 1);
     Through how = Through::Blocks;
     if (free) how = std::array{Through::Blocks, k.info.gid_only ? Through::Box : Through::Blocks, Through::BlocksInPieces, Through::Threads}[n % 4];
+    if (k.info.gid_only && n % 3) spec.loop_mode = kSplitRows;
     if (n % 5 < 2) spec.guards = runner.guards();
     spec.fp16 = spec.isa >= Isa::Avx512 && n % 2 && use_fp16();
     spec.entries = how == Through::Box ? jit::kBox : how == Through::Threads ? jit::kThreads : jit::kBlocks;

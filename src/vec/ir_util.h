@@ -43,6 +43,7 @@ llvm::StringRef callee_name(const llvm::Instruction& i);  // empty if `i` is not
 ir::IntrInfo intrinsic(const llvm::Instruction& i);       // {None} if `i` is not a call of a gw.* function
 bool is_barrier(const llvm::Instruction& i);              // gw.barrier and the three barrier reductions
 bool is_warp_op(const llvm::Instruction& i);              // the operations between lanes, gw.warp.sync .. gw.redux and gw.activemask
+bool calls_runtime(const llvm::Function& f);              // gw_rt_*, or gw.trap, which becomes one
 bool is_position(ir::Intr id);                            // tid .. nctaid, laneid, warpid, nwarpid: a value that depends only on where the thread is
 
 // For people who work on this module: GW_VEC_DUMP=kernel shows every kernel that is about to become a tile function, GW_VEC_DUMP=module every finished module.

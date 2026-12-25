@@ -11,7 +11,7 @@ namespace {
 struct OpName { TileOp op; StringLiteral name; bool indexed; };
 constexpr OpName kNames[] = {
     {TileOp::Thread, "thread", false}, {TileOp::Lane, "lane", false}, {TileOp::Private, "private", false}, {TileOp::All, "all", false},
-    {TileOp::Clip, "clip", false}, {TileOp::Strip, "strip", false}, {TileOp::State, "state", false}, {TileOp::Park, "park", true},
+    {TileOp::Clip, "clip", false}, {TileOp::Rows, "rows", false}, {TileOp::Strip, "strip", false}, {TileOp::State, "state", false}, {TileOp::Park, "park", true},
     {TileOp::Save, "save", true}, {TileOp::Restore, "restore", true}, {TileOp::Contribute, "contribute", false}, {TileOp::Total, "total", true},
     {TileOp::Count, "count", false}, {TileOp::Yield, "yield", false}, {TileOp::Give, "give", false}, {TileOp::Peer, "peer", false},
     {TileOp::Members, "members", false}, {TileOp::Yes, "yes", false}, {TileOp::Same, "same", false}};
@@ -73,6 +73,7 @@ Function* declare_tile_op(Module& m, TileOp op, int index, Type* type) {
     case TileOp::All: return anchored(FunctionType::get(i1, {i1}, false));
     case TileOp::Count: return anchored(FunctionType::get(i32, {i1}, false));
     case TileOp::Clip: return anchored(FunctionType::get(none, {i32}, true));
+    case TileOp::Rows: return anchored(FunctionType::get(none, {Type::getInt64Ty(c)}, false));
     case TileOp::Contribute: return anchored(FunctionType::get(none, {i1}, false));
     case TileOp::Save: return anchored(FunctionType::get(none, {type}, false));
     case TileOp::Restore: return anchored(FunctionType::get(type, false));

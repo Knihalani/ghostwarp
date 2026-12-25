@@ -1,4 +1,5 @@
 // scalar_backend.cpp - one thread at a time: the back end that takes every kernel, and the yardstick for the others.
+#include "vec/choose.h"
 #include "vec/compile.h"
 #include "vec/vec.h"
 
@@ -9,7 +10,7 @@ class Scalar final : public jit::Backend {
  public:
   jit::BackendId id() const override { return jit::BackendId::Scalar; }
 
-  std::vector<jit::Proposal> propose(const KernelInfo& info, const analysis::KernelSummary& summary, const GwLaunch& launch, std::span<const Range>,
+  std::vector<jit::Proposal> propose(const KernelInfo& info, const analysis::KernelSummary& summary, const GwLaunch& launch, std::span<const Range> globals,
                                      uint32_t entries, uint32_t contract) const override {
     jit::Proposal p;
     p.spec.backend = jit::BackendId::Scalar;
@@ -20,9 +21,8 @@ class Scalar final : public jit::Backend {
     // Kernels that wait keep a context per thread, whose place depends on the size of the block.
     if (!info.free_iteration_space()) p.spec.block = {launch.block[0], launch.block[1], launch.block[2]};
     p.spec.effort = 1;
-    const double instructions = std::max(8u, summary.instructions);
-    p.cost = 0.4 * instructions;  // about 0.8 cycles each; loops make both this and the other back ends' estimates too small
-    p.compile_us = 2000 + 25 * instructions;
+    p.cost = kScalarNs * instructions_per_thread(info, summary, launch, globals);
+    p.compile_us = 2000 + 25 * std::max(8u, summary.instructions);
     return {p};
   }
 
