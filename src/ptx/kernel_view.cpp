@@ -4,6 +4,7 @@
 #include <functional>
 #include <unordered_set>
 
+#include "ptx/flush.h"
 #include "ptx/link.h"
 #include "ptx/math_names.h"
 
@@ -255,6 +256,7 @@ KernelInfo basic_info(const KernelView& view) {
   info.uses_recursion = view.is_recursive;
   info.uses_f64 = computes_with(view, Type::F64);
   info.uses_f16 = computes_with(view, Type::F16);
+  info.ftz = choose_ftz_mode(view);
   return info;
 }
 

@@ -93,14 +93,19 @@ void trap() {
 // ---- barriers and warp operations ----
 
 void barrier(void*) { suspend(Fiber::State::AtBarrier); }
+// An i1 argument comes in a register whose other bits are arbitrary, unlike a bool.
+struct Bit {
+  uint32_t bits;
+  operator bool() const { return bits & 1; }
+};
 Fiber& vote(bool p) {
   self().vote = p;
   suspend(Fiber::State::AtBarrier);
   return self();
 }
-uint32_t barrier_popc(bool p, void*) { return vote(p).yes; }
-bool barrier_and(bool p, void*) { return vote(p).yes == self().all; }
-bool barrier_or(bool p, void*) { return vote(p).yes != 0; }
+uint32_t barrier_popc(Bit p, void*) { return vote(p).yes; }
+bool barrier_and(Bit p, void*) { return vote(p).yes == self().all; }
+bool barrier_or(Bit p, void*) { return vote(p).yes != 0; }
 
 struct Pair { uint64_t value, flag; };  // {i32, i1} comes back in two registers
 
@@ -116,7 +121,7 @@ template <Warp Op> Pair shuffle(uint32_t v, uint32_t b, uint32_t c, uint32_t mas
   const Fiber& f = exchange(Op, SITE, v, mask, b, c);
   return {f.result, f.flag};
 }
-template <Warp Op> uint32_t vote_all(bool p, uint32_t mask) { return exchange(Op, SITE, p, mask).result; }
+template <Warp Op> uint32_t vote_all(Bit p, uint32_t mask) { return exchange(Op, SITE, bool(p), mask).result; }
 template <Warp Op> Pair match(uint64_t v, uint32_t mask) {
   const Fiber& f = exchange(Op, SITE, v, mask);
   return {f.result, f.flag};

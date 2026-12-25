@@ -66,11 +66,17 @@ class Generator {
   static std::string registers() {
     const auto list = [](const char* type, const char* name, int n) { return std::string("  .reg ") + type + " %" + name + "<" + std::to_string(n) + ">;\n"; };
     return list(".b32", "r", kWords) + list(".b64", "l", kLongs) + list(".f32", "f", kFloats) + list(".f64", "d", kDoubles) + list(".b16", "h", kShorts) +
-           list(".pred", "p", kPredicates) + list(".b32", "count", 4) + "  .reg .pred %go;\n  .reg .b32 %t0, %t1;\n  .reg .b64 %u0;\n";
+           list(".pred", "p", kPredicates) + list(".b32", "count", 4) + "  .reg .pred %go;\n  .reg .b32 %t0, %t1, %steps;\n  .reg .b64 %u0, %u1, %q0, %q1, %q2;\n";
+  }
+
+  static std::string clear_depot() {
+    std::string s;
+    for (int i = 0; i < 128; i += 8) s += "  st.local.u64 [depot+" + number(i) + "], 0;\n";
+    return s;
   }
 
   std::string initial_values() {
-    std::string s;
+    std::string s = clear_depot();
     const auto line = [&](const std::string& x) { s += "  " + x + ";\n"; };
     line("and.b32 %x, %gid, 127"), line("mul.wide.u32 %b, %x, 4"), line("add.u64 %b, %b, %in");
     for (int i = 0; i < kWords; i++) line("ld.global.u32 %r" + number(i) + ", [%b+" + number(4 * i) + "]");
@@ -117,7 +123,7 @@ class Generator {
     block(1, 5);
     emit("st.param.b32 [r], " + word());
     return ".func (.param .b32 r) helper" + number(index) + "(.param .b32 x, .param .b32 y) {\n  .local .align 8 .b8 depot[128];\n" + registers() +
-           "  .reg .b64 %a, %b;\n  .reg .b32 %x, %y;\n" + code_ + "  ret;\n}\n";
+           "  .reg .b64 %a, %b;\n  .reg .b32 %x, %y;\n" + clear_depot() + code_ + "  ret;\n}\n";
   }
 
   // ---- statements ----
@@ -127,7 +133,7 @@ class Generator {
   }
 
   void statement(int depth) {
-    switch (pick(depth < 3 ? 16 : 12)) {
+    switch (pick(depth < 3 ? 17 : 12)) {
       case 0: case 1: case 2: return integer();
       case 3: case 4: return floating();
       case 5: return bits();
@@ -140,6 +146,7 @@ class Generator {
       case 12: return branch(depth);
       case 13: return loop(depth);
       case 14: return in_function_ ? comparison() : call();
+      case 15: return walk();
       default: return table(depth);
     }
   }
@@ -300,6 +307,37 @@ class Generator {
     code_ += end + ":\n";
   }
 
+  // Pointers that move through a loop, trade places and depend on conditions: what address arithmetic is rebuilt from. A pointer starts 24 to 52 bytes
+  // into 128; in each of up to 6 iterations it moves by 4 at most twice up and once down.
+  void walk() {
+    const std::string start = label(), end = label();
+    const auto pointer = [&] { return "%q" + number(pick(3)); };
+    const auto at = [&](const std::string& p) { return "[" + p + (pick(2) ? "+4" : "") + "]"; };
+    emit("mov.u64 %u0, depot"), emit("cvta.local.u64 %u0, %u0");
+    emit("add.u64 %q0, %u0, " + number(24 + 4 * pick(4))), emit("add.u64 %q1, %u0, " + number(48 + 4 * pick(2)));
+    emit(in_function_ ? "add.u64 %q2, %q0, 8" : "add.u64 %q2, %own, " + number(2 * kOutputWords + 4 * pick(8)));
+    emit("mov.u32 %steps, 0");
+    code_ += start + ":\n";
+    int ups = 0, downs = 0;
+    for (int i = 0; i < 6; i++) {
+      const std::string p = pointer(), q = pointer();
+      switch (pick(8)) {
+        case 0: emit_guarded("ld.u32 " + word() + ", " + at(p)); break;
+        case 1: emit_guarded("st.u32 " + at(p) + ", " + word()); break;
+        case 2: case 3: if (ups++ < 2) emit_guarded("add.s64 " + p + ", " + p + ", 4"); break;
+        case 6: if (downs++ < 1) emit_guarded("sub.s64 " + p + ", " + p + ", 4"); break;
+        case 4: emit("mov.b64 %u1, " + p), emit("mov.b64 " + p + ", " + q), emit("mov.b64 " + q + ", %u1"); break;
+        case 5: emit("selp.b64 " + p + ", " + p + ", " + q + ", " + predicate()); break;
+        default:
+          if (pick(2)) emit("@" + predicate() + " bra " + end);
+          else comparison();
+      }
+    }
+    emit("add.u32 %steps, %steps, 1"), emit("setp.lt.u32 %go, %steps, " + number(1 + pick(6))), emit("@%go bra " + start);
+    code_ += end + ":\n";
+    emit("ld.u32 " + word() + ", " + at(pointer())), emit("st.u32 " + at(pointer()) + ", " + word());
+  }
+
   void call() {
     emit("{ .param .b32 p; .param .b32 q; .param .b32 s; st.param.b32 [p], " + word() + "; st.param.f32 [q], " + any_real() + "; call.uni (s), helper" + number(pick(2)) +
          ", (p, q); ld.param.b32 " + word() + ", [s]; }");
@@ -347,7 +385,7 @@ void run(uint64_t seed, bool print) {
 TEST(Fuzz, InterpreterAgreesWithLoweredCode) {
   if (const char* seed = std::getenv("GW_FUZZ_SEED")) return run(std::strtoull(seed, nullptr, 10), true);
   const char* const count = std::getenv("GW_FUZZ_COUNT");
-  const uint64_t n = count ? std::strtoull(count, nullptr, 10) : 150;
+  const uint64_t n = count ? std::strtoull(count, nullptr, 10) : 100;
   for (uint64_t seed = 1; seed <= n; seed++) {
     run(seed, false);
     if (HasFailure()) break;

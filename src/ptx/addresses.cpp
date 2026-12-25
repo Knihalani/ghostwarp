@@ -37,7 +37,8 @@ bool hoist_parameter_loads(llvm::Function& f) {
   bool changed = false;
   for (auto& [key, same] : loads) {
     if (same.size() == 1 && same[0]->getParent() == &f.getEntryBlock()) continue;
-    llvm::IRBuilder<> b(f.getEntryBlock().getTerminator());
+    llvm::BasicBlock& entry = f.getEntryBlock();
+    llvm::IRBuilder<> b(&entry, entry.getFirstNonPHIOrDbgOrAlloca());  // before every use, also those in this block
     Value* const p = key.first ? b.CreateConstGEP1_64(b.getInt8Ty(), f.getArg(0), uint64_t(key.first)) : f.getArg(0);
     llvm::LoadInst* const once = b.CreateAlignedLoad(key.second, p, same[0]->getAlign());
     once->setMetadata(llvm::LLVMContext::MD_invariant_load, llvm::MDNode::get(f.getContext(), {}));
@@ -83,6 +84,7 @@ class AddressRebuilder {
     bool changed = false;
     for (llvm::IntToPtrInst* cast : casts) changed |= rewrite(cast);
     retire_old_phis();
+    llvm::RecursivelyDeleteTriviallyDeadInstructionsPermissive(dead_);
     return changed;
   }
 
@@ -240,13 +242,12 @@ class AddressRebuilder {
       p = b.CreateGEP(b.getInt8Ty(), p, by);
     }
     cast->replaceAllUsesWith(p);
-    llvm::RecursivelyDeleteTriviallyDeadInstructions(cast);
+    dead_.push_back(cast);
     return true;
   }
 
   // The integer phis that now have an offset phi beside them: whatever still uses them gets root + offset, so that a loop keeps one counter.
   void retire_old_phis() {
-    llvm::SmallVector<llvm::WeakTrackingVH, 8> dead;
     for (llvm::PHINode* phi : old_phis_) {
       const Root root = roots_[phi];
       if (!phi->use_empty()) {
@@ -254,10 +255,7 @@ class AddressRebuilder {
         Value* const start = root.rank == Root::Object ? b.CreatePtrToInt(root.value, i64_) : root.value;
         phi->replaceAllUsesWith(b.CreateAdd(start, offsets_[phi]));
       }
-      dead.push_back(phi);
-    }
-    for (llvm::WeakTrackingVH& v : dead) {
-      if (auto* const phi = llvm::dyn_cast_or_null<llvm::PHINode>(v)) llvm::RecursivelyDeleteTriviallyDeadInstructions(phi);
+      dead_.push_back(phi);
     }
   }
 
@@ -267,6 +265,7 @@ class AddressRebuilder {
   llvm::DenseMap<Value*, Root> roots_;
   llvm::DenseMap<Value*, Value*> offsets_, bases_;
   llvm::SmallVector<llvm::PHINode*, 8> old_phis_;
+  llvm::SmallVector<llvm::WeakTrackingVH, 16> dead_;  // deleted at the end: a new value at the address of a deleted one would inherit its root
 };
 
 // The blocks that lowering put in front and between are chains; one block each is easier to read and to analyse.

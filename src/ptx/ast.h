@@ -6,6 +6,7 @@
 // goes through resolve().
 #pragma once
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <memory>
 #include <string>
@@ -14,6 +15,7 @@
 
 #include "ptx/opcodes.h"
 #include "ptx/types.h"
+#include "ptx/video.h"
 
 namespace gw::ptx {
 
@@ -102,12 +104,14 @@ struct Inst {
   Op op = Op::Unsupported;
   uint8_t vec = 1;                   // .v2 .v4 .v8
   Type type = Type::None, type2 = Type::None;
+  Type type3 = Type::None;           // only of video instructions
   bool guard_negated = false;
   int32_t guard = -1;                // predicate register of @p, or -1
   int32_t dest2 = -1;                // q of `d|q`, or -1
   uint32_t line = 0;
   ModSet mods;
   std::vector<Operand> ops;          // operand 0 is the destination, if the opcode has one
+  const Video* video = nullptr;      // of Op::Video, owned by the function
   std::string_view text;             // the instruction as written, for messages; points into Ast::texts
 
   bool has(Mod m) const { return mods.has(m); }
@@ -146,6 +150,7 @@ struct Function : Symbol {
   std::vector<Inst> code;            // labels are indices; one past the end is a valid target and means `ret`
   std::vector<std::vector<uint32_t>> branch_tables;  // instruction indices
   std::vector<Prototype> prototypes; // .callprototype and .calltargets
+  std::deque<Video> videos;          // Inst::video points here
   uint32_t max_block[3] = {0, 0, 0}, required_block[3] = {0, 0, 0};
   const Function* definition = nullptr;  // set by the linker
 };

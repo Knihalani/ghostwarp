@@ -14,10 +14,12 @@ gw_module(ptx
     lower_integer.cpp
     lower_memory.cpp
     lower_sync.cpp
+    lower_video.cpp
     math_names.cpp
     opcodes.cpp
     parse_const.cpp
     parse_inst.cpp
+    parse_video.cpp
     parser.cpp
     special.cpp
     spin.cpp

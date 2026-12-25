@@ -1,11 +1,13 @@
 #include "ptx/flush.h"
 
+#include <llvm/Analysis/InstructionSimplify.h>
 #include <llvm/Analysis/ValueTracking.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/InstIterator.h>
 #include <llvm/IR/IntrinsicInst.h>
 #include <llvm/IR/Module.h>
 #include <llvm/IR/PatternMatch.h>
+#include <llvm/Transforms/Utils/Local.h>
 
 #include "base/kernel_ir.h"
 
@@ -41,6 +43,12 @@ bool is_flush(const llvm::Value* v) {
   return call && call->getCalledFunction() && call->getCalledFunction()->getName() == kFlush;
 }
 
+// LLVM turns x + 0 and x * 1 into x, subnormal or not.
+bool is_identity(const llvm::Value* v) {
+  const auto* c = llvm::dyn_cast<llvm::ConstantFP>(v);
+  return c && (c->isZero() || c->isExactlyValue(1.0) || c->isExactlyValue(-1.0));
+}
+
 // With FTZ and DAZ set, does this user treat a subnormal operand as zero?
 bool hardware_flushes_operand(const llvm::User* user) {
   if (const auto* call = llvm::dyn_cast<llvm::CallInst>(user)) {
@@ -54,6 +62,7 @@ bool hardware_flushes_operand(const llvm::User* user) {
   if (!inst) return false;
   switch (inst->getOpcode()) {
     case llvm::Instruction::FAdd: case llvm::Instruction::FSub: case llvm::Instruction::FMul: case llvm::Instruction::FDiv:
+      return !llvm::any_of(inst->operands(), is_identity);
     case llvm::Instruction::FCmp: case llvm::Instruction::FPExt: case llvm::Instruction::FPTrunc: return true;
     default: return false;
   }
@@ -135,6 +144,16 @@ void remove_undefined_operands(llvm::Function& f) {
       if (undef && !undef->getType()->isAggregateType()) u.set(llvm::Constant::getNullValue(undef->getType()));
     }
   }
+}
+
+void tidy(llvm::Function& f) {
+  const llvm::SimplifyQuery query(f.getParent()->getDataLayout());
+  for (llvm::Instruction& i : llvm::instructions(f)) {
+    if (llvm::Value* const v = llvm::simplifyInstruction(&i, query)) i.replaceAllUsesWith(v);
+  }
+  llvm::SmallVector<llvm::WeakTrackingVH, 32> dead;
+  for (llvm::Instruction& i : llvm::instructions(f)) if (llvm::isInstructionTriviallyDead(&i)) dead.push_back(&i);
+  llvm::RecursivelyDeleteTriviallyDeadInstructionsPermissive(dead);
 }
 
 void mark_parameter_loads(llvm::Function& f) {

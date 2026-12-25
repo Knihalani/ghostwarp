@@ -6,6 +6,7 @@
 
 #include <map>
 #include <memory>
+#include <set>
 
 #include "../../ptx/tests/ir_machine.h"
 
@@ -48,16 +49,23 @@ struct Experiment::Prepared {
       variables.emplace(g.name, bytes);
     }
     for (const gw::ptx::GlobalVar& g : source.globals()) {
+      if (!g.relocs.empty()) has_addresses.insert(g.name);
       for (const auto& r : g.relocs) {
         const uint64_t base = r.is_function ? source.function_token(r.symbol) : uint64_t(variables.at(r.symbol).data());
         const uint64_t value = base + uint64_t(r.addend);
         std::memcpy(variables.at(g.name).data() + r.offset, &value, 8);
       }
     }
-    EXPECT_EQ(arguments.size(), info.params.size()) << info.name;
+    for (const Argument& a : arguments) buffers.push_back(std::make_unique<Guarded>(a.bytes));
+    for (size_t i = 0; i < arguments.size(); i++) {
+      for (const Argument::Pointer& p : arguments[i].pointers) {
+        const char* const target = buffers[p.argument]->data();
+        std::memcpy(buffers[i]->data() + p.offset, &target, 8);
+      }
+    }
+    EXPECT_GE(arguments.size(), info.params.size()) << info.name;
     for (size_t i = 0; i < arguments.size() && i < info.params.size(); i++) {
-      buffers.push_back(std::make_unique<Guarded>(arguments[i].bytes));
-      const char* const address = buffers.back()->data();
+      const char* const address = buffers[i]->data();
       const void* const from = arguments[i].is_buffer ? static_cast<const void*>(&address) : address;
       const size_t size = arguments[i].is_buffer ? 8 : arguments[i].bytes.size();
       EXPECT_EQ(size, info.params[i].size) << info.name << ", parameter " << i;
@@ -76,10 +84,16 @@ struct Experiment::Prepared {
     for (size_t i = 0; i < buffers.size(); i++) {
       EXPECT_TRUE(buffers[i]->intact()) << "wrote outside of argument " << i;
       o->buffers.push_back(arguments[i].is_buffer ? buffers[i]->contents() : std::vector<char>());
+      for (const Argument::Range& r : arguments[i].unspecified) if (arguments[i].is_buffer) std::fill_n(o->buffers[i].begin() + long(r.offset), r.size, '\0');
+    }
+    for (const auto& [name, memory] : variables) {
+      EXPECT_TRUE(memory.intact()) << "wrote outside of " << name;
+      if (!has_addresses.count(name)) o->variables[name] = memory.contents();
     }
   }
 
   std::map<std::string, Guarded> variables;
+  std::set<std::string> has_addresses;
   std::vector<std::unique_ptr<Guarded>> buffers;
   alignas(64) char params[1024 + 64] = {};
   gw::GwLaunch launch;
@@ -138,6 +152,7 @@ Outcome Experiment::compare(const std::string& kernel, const Launch& launch, con
     while (a.buffers[i][at] == b.buffers[i][at]) at++;
     ADD_FAILURE() << kernel << ": argument " << i << " differs at byte " << at << " of " << a.buffers[i].size();
   }
+  for (const auto& [name, bytes] : a.variables) EXPECT_TRUE(bytes == b.variables.at(name)) << kernel << ": variable " << name << " differs";
   return a;
 }
 

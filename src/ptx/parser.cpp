@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cstring>
 
+#include "base/status.h"
+
 namespace gw::ptx {
 namespace {
 
@@ -89,7 +91,7 @@ void Parser::module_directive(const Token& d) {
   if (t.text == "func" || t.text == "entry") return function(t.text == "entry", linkage);
   if (is_space(t.text, &space)) return variables(space, linkage);
   if (t.text == "tex") return variables(Space::Global, linkage);  // the old way to declare a texture
-  fail_at(t.line, "unknown directive ." + std::string(t.text));
+  ignore_directive(t);
 }
 
 bool Parser::common_directive(const Token& d) {
@@ -126,16 +128,34 @@ bool Parser::common_directive(const Token& d) {
   return false;
 }
 
-// Skips a bracketed group, or a single token.
-void Parser::skip_group() {
+static void warn_unknown(const Token& d) {
+  gw::log(1, "PTX line %u: unknown directive .%.*s is ignored", d.line, int(d.text.size()), d.text.data());
+}
+
+// A directive of a later PTX version. It ends at its ';' or, as many have none, with its line, but not inside brackets; outside of functions a body may follow. If
+// it declared something, the first use of the name is an error.
+void Parser::ignore_directive(const Token& d) {
+  warn_unknown(d);
+  uint32_t line = d.line;
+  while (peek().kind != Token::Kind::End && !peek().is('}') && (peek().line == line || (!f_ && peek().is('{')))) {
+    if (accept(';')) return;
+    line = skip_group();
+  }
+}
+
+// Skips a bracketed group, or a single token. Returns the line it ends in.
+uint32_t Parser::skip_group() {
   const uint32_t line = peek().line;
+  uint32_t last = line;
   int depth = 0;
   do {
     const Token t = lex_.take();
     if (t.kind == Token::Kind::End) fail_at(line, "bracket is not closed");
     if (t.is('{') || t.is('(') || t.is('[')) depth++;
     if (t.is('}') || t.is(')') || t.is(']')) depth--;
+    last = t.line;
   } while (depth > 0);
+  return last;
 }
 
 void Parser::alias() {
@@ -482,11 +502,10 @@ void Parser::function_directives(Function* f) {
       if (d.text == "pragma") common_directive(d);
       else attributes(nullptr);
     } else {
-      // .noreturn, .maxnreg n, .minnctapersm n, .abi_preserve n, ...: nothing that changes what the kernel computes
-      while (peek().kind == Token::Kind::Integer) {
-        lex_.take();
-        if (!accept(',')) break;
-      }
+      static constexpr std::string_view kWithoutEffect[] = {"noreturn", "maxnreg", "minnctapersm", "maxnctapersm", "reqnctapercluster", "maxclusterrank",
+                                                            "blocksareclusters", "abi_preserve", "abi_preserve_control", "language"};
+      if (std::find(std::begin(kWithoutEffect), std::end(kWithoutEffect), d.text) == std::end(kWithoutEffect)) warn_unknown(d);
+      while (!peek().is('{') && !peek().is(';') && peek().kind != Token::Kind::Directive && peek().kind != Token::Kind::End) skip_group();
     }
   }
 }
@@ -525,7 +544,7 @@ void Parser::statement() {
   const Token d = lex_.take();
   Space space;
   if (is_space(d.text, &space)) return variables(space, {});
-  if (!common_directive(d)) fail_at(d.line, "unknown directive ." + std::string(d.text));
+  if (!common_directive(d)) ignore_directive(d);
 }
 
 void Parser::block() {

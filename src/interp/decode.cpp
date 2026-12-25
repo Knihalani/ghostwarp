@@ -263,6 +263,7 @@ class Decoder {
       case Op::StackSave: run = &step_stack_save; break;
       case Op::StackRestore: run = &step_stack_restore; break;
       case Op::Alloca: run = &step_alloca; break;
+      case Op::Video: run = video_handler(); break;
       default: run = is_float_operation(inst) ? float_handler(inst, &fields) : integer_handler(inst, &fields); break;
     }
     if (!run) { emit(&step_unsupported); return; }
@@ -481,6 +482,7 @@ class Decoder {
     for (size_t i = 0; i < s->args.size(); i++) {
       if (f.params[i].size != bytes(s->args[i])) fail_invalid(inst, "unexpected declaration of " + f.name);
     }
+    if (!s->has_pair && f.rets[0].size != bytes(s->result)) fail_invalid(inst, "unexpected declaration of " + f.name);
   }
 
   const KernelView& view_;

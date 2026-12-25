@@ -72,6 +72,56 @@ TEST(Machine, FinishedThreadsDoNotHoldUpABarrier) {
   EXPECT_EQ(out, (Words{0, 1, 2, 9, 9}));
 }
 
+// ---- video instructions ----
+
+// Worked out by hand from the manual: both machines share the decoding of selectors.
+TEST(Machine, VideoInstructions) {
+  const struct { const char* text; uint32_t a, b, c, result; } cases[] = {
+      {"vadd.s32.u32.s32.sat D, A.b0, B.h1", 0x12345680, 0xfffe0000, 0, 126},
+      {"vsub.s32.s32.s32.sat D, A, B", 0x80000000, 1, 0, 0x80000000},
+      {"vsub.u32.u32.u32.sat D, A, B", 1, 2, 0, 0},
+      {"vabsdiff.s32.s32.s32.sat D.h0, A.b0, B.b2, C", 0x80, 0x7f0000, 0xaabbccdd, 0xaabb00ff},
+      {"vadd.s32.s32.s32.sat D.b1, A.b0, B.b2, C", 0x7f, 0x7f0000, 0xaabbccdd, 0xaabb7fdd},
+      {"vmin.s32.s32.s32.sat.add D, A, B, C", uint32_t(-5), 3, 10, 5},
+      {"vmax.u32.u32.u32.min D, A, B, C", 7, 9, 8, 8},
+      {"vshl.s32.u32.u32.clamp D, A, B", 1, 40, 0, 0},
+      {"vshl.s32.u32.u32.wrap D, A, B", 1, 40, 0, 0x100},
+      {"vshr.s32.s32.u32.clamp D, A, B", 0x80000000, 99, 0, ~0u},
+      {"vshr.u32.u32.u32.clamp D, A, B", 0x80000000, 32, 0, 0},
+      {"vmad.s32.s32.u32.sat D, A, B, -C", 0x7fffffff, 2, 1, 0x7fffffff},
+      {"vmad.u32.u32.u32.shr15 D, A.h0, B.h0, C", 0x12348000, 0xffff8000, 0x8000, 0x8001},
+      {"vmad.u32.u32.u32.po D, A, B, C", 3, 4, 5, 18},
+      {"vmad.s32.u32.u32 D, -A, B, C", 3, 4, 5, uint32_t(-7)},
+      {"vmad.s32.s32.s32.shr7 D, A, -B, C", 100, 3, 0, uint32_t(-3)},
+      {"vset.s32.u32.lt D, A, B.b3", ~0u, 0xff000000, 0, 1},
+      {"vset.u32.u32.ge.add D, A, B, C", 5, 5, 41, 42},
+      {"vset.s32.s32.ne D.h1, A, B, C", 5, 6, 0xaabbccdd, 0x0001ccdd},
+      {"vadd2.s32.s32.u32.sat D, A, B, C", 0x7fff8000, 0x0001ffff, 0, 0x7fff7fff},
+      {"vsub2.s32.s32.s32.sat D.h0, A.h10, B.h32, C", 0x00010005, 3, 0xaabbccdd, 0xaabb0002},
+      {"vmin2.s32.u32.u32.add D.h10, A.h00, B.h22, C", 7, 5, 100, 110},
+      {"vavrg2.s32.s32.s32 D, A, B, C", 0x0003fffd, 0x00020000, 0, 0x0003fffe},
+      {"vadd4.u32.u32.u32.sat D, A, B, C", 0xff010203, 0x01020304, 0, 0xff030507},
+      {"vabsdiff4.u32.u32.u32.add D, A, B, C", 0x01020304, 0x04030201, 10, 18},
+      {"vmax4.s32.s32.s32 D.b31, A.b0123, B.b7654, C", 0x0102f304, 0x05060708, 0xaabbccdd, 0x05bb07dd},
+      {"vset4.s32.s32.gt D, A, B, C", 0x01ff0000, 1, 0, 0x01000000},
+  };
+  std::string code;
+  Words expected;
+  for (const auto& c : cases) {
+    std::string line = c.text;
+    for (const auto& [letter, name] : {std::pair('A', "%x"), {'B', "%y"}, {'C', "%z"}, {'D', "%d"}}) {
+      if (const size_t at = line.find(letter); at != line.npos) line.replace(at, 1, name);
+    }
+    code += "  mov.b32 %x, " + std::to_string(c.a) + ";\n  mov.b32 %y, " + std::to_string(c.b) + ";\n  mov.b32 %z, " + std::to_string(c.c) + ";\n  " + line +
+            ";\n  st.global.u32 [%out+" + std::to_string(4 * expected.size()) + "], %d;\n";
+    expected.push_back(c.result);
+  }
+  Experiment e(kHeader + body("  .reg .b32 %x, %y, %z, %d;\n", code));
+  ASSERT_TRUE(bool(e));
+  const Words out = e.compare("k", {1, 1}, {Argument::buffer(Words(expected.size())), Argument::buffer(Words(1))}).read<uint32_t>(0);
+  for (size_t i = 0; i < expected.size(); i++) EXPECT_EQ(out[i], expected[i]) << cases[i].text;
+}
+
 // ---- warp operations ----
 
 // Shuffles of a warp of 32 and a rest of 8, all modes, against the pseudo code of the manual, and with a segment mask as used for cube-shaped exchange.
@@ -157,6 +207,14 @@ TEST(Machine, UnsynchronisedFormsUseTheActiveLanes) {
 
 // ---- calls ----
 
+// They also wait for a lane that computes for longer than its turn lasts.
+TEST(Machine, UnsynchronisedFormsWaitForSlowLanes) {
+  const Words out = run(body("  .reg .b32 %n, %r;\n  .reg .pred %p, %true;\n",
+                             "  mov.u32 %n, %tid.x;\n  mul.lo.u32 %n, %n, 200;\n$loop:\n  sub.s32 %n, %n, 1;\n  setp.gt.s32 %p, %n, 0;\n  @%p bra $loop;\n"
+                             "  setp.eq.u32 %true, 0, 0;\n  vote.ballot.b32 %r, %true;\n  st.global.u32 [%out], %r;\n"), 1, 32, numbers(32));
+  EXPECT_EQ(out, Words(32, ~0u));
+}
+
 TEST(Machine, FunctionsParametersAndResults) {
   const Words in = numbers(20, 1);
   const Words out = run(
@@ -227,6 +285,19 @@ TEST(Machine, VirtualCallOnAnObjectBuiltByAnotherKernel) {
   const auto wild = e.interpret("area", {1, 16}, {Argument::buffer(objects), Argument::buffer(Words(16))});
   EXPECT_EQ(wild.code, GW_ERROR_LAUNCH_FAILURE) << wild.error;
   EXPECT_NE(wild.error.find("thread: [2,0,0]"), std::string::npos) << wild.error;
+}
+
+// A swap that succeeds, one that fails because of the upper half, and an exchange.
+TEST(Machine, AtomicsOf128Bits) {
+  Experiment e(kHeader + ".shared .align 16 .b8 cell[16];\n" +
+      body("  .reg .b64 %x, %y;\n  .reg .b128 %first, %second, %old;\n",
+           "  mov.b128 %first, {1, 2};\n  mov.b128 %second, {1, 3};\n  st.shared.b128 [cell], %first;\n"
+           "  atom.shared.cas.b128 %old, [cell], %first, %second;\n  mov.b128 {%x, %y}, %old;\n  st.global.u32 [%out], %y;\n"
+           "  atom.shared.cas.b128 %old, [cell], %first, %first;\n  mov.b128 {%x, %y}, %old;\n  st.global.u32 [%out+4], %y;\n"
+           "  atom.shared.exch.b128 %old, [cell], %first;\n  mov.b128 {%x, %y}, %old;\n  st.global.u32 [%out+8], %y;\n"
+           "  ld.shared.b128 %old, [cell];\n  mov.b128 {%x, %y}, %old;\n  st.global.u32 [%out+12], %y;\n"));
+  ASSERT_TRUE(bool(e));
+  EXPECT_EQ(e.compare("k", {1, 1}, {Argument::buffer(Words(4)), Argument::buffer(Words(1))}).read<uint32_t>(0), (Words{2, 3, 3, 2}));
 }
 
 TEST(Machine, PrivateMemoryAndAlloca) {

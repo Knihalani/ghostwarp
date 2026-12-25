@@ -16,6 +16,7 @@ void Parser::instruction() {
   if (info) {
     inst.op = info->op;
     if (inst.op == Op::Call) call_operands(&inst);
+    else if (inst.op == Op::Video) video_operands(&inst, *info);
     else operands(&inst);
     if (!peek().is(';')) fail("expected ';' after the operands of " + std::string(info->name) + ", found " + describe(peek()));
     check_operands(&inst, *info);
@@ -57,6 +58,7 @@ const OpInfo* Parser::opcode(Inst* inst) {
     if (const Type t = find_type(d.text); t != Type::None) {
       if (inst->type == Type::None) inst->type = t;
       else if (inst->type2 == Type::None) inst->type2 = t;
+      else if (inst->type3 == Type::None && info && info->op == Op::Video) inst->type3 = t;
       else known = false;
       continue;
     }
@@ -67,6 +69,7 @@ const OpInfo* Parser::opcode(Inst* inst) {
   if (!known || !inst->mods.subset_of(info->mods)) return nullptr;
   if (inst->type != Type::None && !(info->types & type_bit(inst->type))) return nullptr;
   if (inst->type2 != Type::None && !(info->types2 & type_bit(inst->type2))) return nullptr;
+  if (inst->type3 != Type::None && !(info->types2 & type_bit(inst->type3))) return nullptr;
   inst->vec = inst->has(Mod::V2) ? 2 : inst->has(Mod::V4) ? 4 : inst->has(Mod::V8) ? 8 : 1;
   inst->op = info->op;
   check_types(inst, *info);

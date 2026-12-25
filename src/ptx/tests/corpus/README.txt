@@ -7,4 +7,5 @@ flavours, plus files written by hand that use the instructions compilers rarely 
   O3_fast      -ffast-math -fcuda-flush-denormals-to-zero, where that changed anything
   O3_half      -O3 with _Float16 enabled
   O3_rdc       -fgpu-rdc: extern functions and variables
+  regressions  kernels that this front end once got wrong
   handwritten  redux, carry chains, math functions, one warp at a time, and a zoo of rare instructions

@@ -29,14 +29,13 @@ size_t frame_bytes(const FunctionCode& f) {
   return ptx::align_up(ptx::align_up(sizeof(Frame) + 8 * f.initial.size(), kFrameAlign) + f.private_bytes, kFrameAlign);
 }
 
-char* bytes_at(const Thread& t, uint64_t* r, const Place& p) {
-  (void)t;
+char* bytes_at(uint64_t* r, const Place& p) {
   return p.is_memory ? reinterpret_cast<char*>(r[p.slot] + p.offset) : reinterpret_cast<char*>(&r[p.slot]);
 }
 
-void copy_place(const Thread& t, uint64_t* from_slots, const Place& from, uint64_t* to_slots, const Place& to) {
+void copy_place(uint64_t* from_slots, const Place& from, uint64_t* to_slots, const Place& to) {
   if (!to.is_memory) to_slots[to.slot] = 0;
-  std::memmove(bytes_at(t, to_slots, to), bytes_at(t, from_slots, from), std::min(from.size, to.size));
+  std::memmove(bytes_at(to_slots, to), bytes_at(from_slots, from), std::min(from.size, to.size));
 }
 
 }  // namespace
@@ -127,7 +126,7 @@ void Machine::enter(Thread& t, const FunctionCode& f, const Step* call) {
 static void enter_function(Thread& t, const Step& s, const FunctionCode& f) {
   uint64_t* const caller = t.r;
   t.machine->enter(t, f, &s);
-  for (size_t i = 0; i < f.args.size(); i++) copy_place(t, caller, s.call->args[i], t.r, f.args[i]);
+  for (size_t i = 0; i < f.args.size(); i++) copy_place(caller, s.call->args[i], t.r, f.args[i]);
   if (--t.slice == 0) t.state = State::Yielded;  // recursion is a loop too
 }
 
@@ -135,7 +134,7 @@ void step_return(Thread& t, const Step&) {
   const Frame& f = *t.frame;
   if (!f.caller) { t.state = State::Finished; return; }
   uint64_t* const caller = reinterpret_cast<uint64_t*>(f.caller + 1);
-  for (size_t i = 0; i < f.code->rets.size(); i++) copy_place(t, t.r, f.code->rets[i], caller, f.call->call->rets[i]);
+  for (size_t i = 0; i < f.code->rets.size(); i++) copy_place(t.r, f.code->rets[i], caller, f.call->call->rets[i]);
   t.pc = f.call + 1;
   t.r = caller;
   t.top = reinterpret_cast<char*>(t.frame);
@@ -147,12 +146,12 @@ namespace {
 
 template <class T> T argument(const Thread& t, const CallSite& c, size_t i) {
   T v;
-  std::memcpy(&v, bytes_at(t, t.r, c.args[i]), sizeof v);
+  std::memcpy(&v, bytes_at(t.r, c.args[i]), sizeof v);
   return v;
 }
 template <class T> void set_result(Thread& t, const CallSite& c, T v) {
   if (!c.rets[0].is_memory) t.r[c.rets[0].slot] = 0;
-  std::memcpy(bytes_at(t, t.r, c.rets[0]), &v, std::min<size_t>(sizeof v, c.rets[0].size));
+  std::memcpy(bytes_at(t.r, c.rets[0]), &v, std::min<size_t>(sizeof v, c.rets[0].size));
 }
 
 void call_math(Thread& t, const Step& s, const CallSite& c) {
@@ -162,11 +161,11 @@ void call_math(Thread& t, const Step& s, const CallSite& c) {
   const bool is_f32 = c.math->ty != Ty::F64;
   const size_t n = c.signature.args.size(), size = is_f32 ? 4 : 8;
   if (n > 4) fail(t, s, GW_ERROR_NOT_SUPPORTED, "too many arguments");
-  for (size_t i = 0; i < n; i++) std::memcpy(in + i * size, bytes_at(t, t.r, c.args[i]), size);
+  for (size_t i = 0; i < n; i++) std::memcpy(in + i * size, bytes_at(t.r, c.args[i]), size);
   mathlib::eval(*c.math, in, out);
   if (!c.signature.has_pair) {
     if (!c.rets[0].is_memory) t.r[c.rets[0].slot] = 0;
-    std::memcpy(bytes_at(t, t.r, c.rets[0]), out, size);
+    std::memcpy(bytes_at(t.r, c.rets[0]), out, ptx::bytes(c.signature.result));  // llroundf returns more bytes than it takes
     return;
   }
   for (size_t i = 0; i < 2; i++) std::memcpy(argument<void*>(t, c, n + i), out + i * size, size);

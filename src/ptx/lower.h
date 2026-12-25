@@ -5,6 +5,7 @@
 //   lower_function.cpp   registers, operands, blocks, branches, calls
 //   lower_integer.cpp    integer, logic, comparison and selection
 //   lower_float.cpp      floating point and conversions
+//   lower_video.cpp      video instructions
 //   lower_memory.cpp     addresses, loads, stores, atomics, fences
 //   lower_sync.cpp       barriers and warp operations
 // Registers become allocas; SROA turns them into SSA values afterwards.
@@ -148,6 +149,11 @@ class FunctionLowering {
   Value* extract(Value* packed, Type type, unsigned i);
   Value* pack(llvm::ArrayRef<Value*> elements, Type type);
   bool flushes(const Inst& inst, Type type) const { return inst.has(Mod::Ftz) && type == Type::F32; }
+
+  // --- lower_video.cpp
+  void video(const Inst& inst);
+  Value* video_lane(const Video& v, Value* a, Value* b);
+  Value* video_multiply_add(const Video& v, Value* a, Value* b, Value* c);
 
   // --- lower_memory.cpp
   Value* variable_pointer(const Variable& v);

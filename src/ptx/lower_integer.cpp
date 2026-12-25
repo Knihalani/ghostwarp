@@ -65,7 +65,6 @@ FunctionLowering::Value* FunctionLowering::integer_operation(const Inst& inst, T
 }
 
 void FunctionLowering::set_carry(Value* carry) {
-  if (!inst_->has(Mod::Cc)) return;
   if (select_) carry = b_.CreateSelect(select_, carry, b_.CreateLoad(int_type(1), carry_));
   b_.CreateStore(carry, carry_);
 }
@@ -97,8 +96,7 @@ void FunctionLowering::integer(const Inst& inst) {
   Value* const b = source(2);
   Value* r = integer_operation(inst, t, a, b);
   if (inst.ops.size() > 3) r = integer_operation(inst, t, r, source(3));  // three-way min and max
-  if (inst.op == Op::Add) set_carry(b_.CreateICmpULT(r, a));
-  if (inst.op == Op::Sub) set_carry(b_.CreateICmpULT(a, b));              // the carry flag of a subtraction is a borrow
+  if (inst.has(Mod::Cc)) set_carry(inst.op == Op::Add ? b_.CreateICmpULT(r, a) : b_.CreateICmpULT(a, b));  // the flag of a subtraction is a borrow
   result(r);
 }
 
@@ -115,7 +113,7 @@ void FunctionLowering::carry_arithmetic(const Inst& inst) {
     Value* const a = inst.op == Op::Madc ? product_half(inst) : source(1);
     r = b_.CreateAdd(b_.CreateAdd(extend(a), extend(source(inst.op == Op::Madc ? 3 : 2))), carry);
   }
-  set_carry(b_.CreateTrunc(b_.CreateLShr(r, bits), int_type(1)));
+  if (inst.has(Mod::Cc)) set_carry(b_.CreateTrunc(b_.CreateLShr(r, bits), int_type(1)));
   result(b_.CreateTrunc(r, int_type(bits)));
 }
 
@@ -155,7 +153,7 @@ void FunctionLowering::multiply_add(const Inst& inst) {
       p = b_.CreateBinaryIntrinsic(sign ? Intrinsic::sadd_sat : Intrinsic::uadd_sat, p, c);
     } else {
       p = b_.CreateAdd(p, c);
-      set_carry(b_.CreateICmpULT(p, c));
+      if (inst.has(Mod::Cc)) set_carry(b_.CreateICmpULT(p, c));
     }
   }
   result(p);

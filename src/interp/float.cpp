@@ -99,8 +99,9 @@ template <class T, class S> T compute(Thread& t, const Step& s, const S* narrow,
   }
   W r;
   const Rounding mode = Rounding(s.mode);
+  const bool is_estimate = s.math || op == Op::Rsqrt || (s.inst->has(Mod::Approx) && op != Op::Div);  // div.approx is an exact division, as in the lowered form
   if (op == Op::Min || op == Op::Max) r = min_max(s, op == Op::Min, v);
-  else if (s.math || s.inst->has(Mod::Approx) || op == Op::Rsqrt) r = approximate(t, s, v[0]);
+  else if (is_estimate) r = approximate(t, s, v[0]);
   else r = is_directed(mode) ? with_rounding(op, mode, v) : basic(op, v);
   if (flushes) r = flush(r);
   if (s.flags & kSaturate) r = clamp_unit(r);

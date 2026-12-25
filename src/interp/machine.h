@@ -97,6 +97,7 @@ void decode(const ptx::KernelView& view, const Resolve& resolve, const GwLaunch&
 Handler integer_handler(const ptx::Inst& inst, Step* s);
 Handler float_handler(const ptx::Inst& inst, Step* s);
 Handler memory_handler(const ptx::Inst& inst, Step* s);
+Handler video_handler();
 
 // Finishes set and setp: combines the result with a predicate and writes it in the form the instruction wants.
 void store_comparison(Thread& t, const Step& s, bool holds);

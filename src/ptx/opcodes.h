@@ -32,8 +32,8 @@ enum class Op : uint8_t {
   StackSave, StackRestore, Alloca,
   // miscellaneous
   Trap,
-  // video
-  Vadd, Vsub, Vabsdiff, Vmin, Vmax, Vshl, Vshr, Vmad, Vset,
+  // all video instructions, see video.h
+  Video,
 };
 
 // Qualifiers other than types. One enumerator per spelling, whatever it means in a given instruction.
@@ -60,7 +60,8 @@ enum class Mod : uint8_t {
   V2, V4, V8,
   // cvta
   To,
-  // video: selectors live on the operands
+  // vmad
+  Po, Shr7, Shr15,
   // hints without meaning for a CPU: cache operators, eviction priorities, .aligned, .nc, .unified
   Hint, Nc, Aligned,
   Count,

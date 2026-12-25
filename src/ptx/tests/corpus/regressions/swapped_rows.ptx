@@ -1,0 +1,121 @@
+// Edit distance with two rows in private memory that swap roles in every iteration: phis of addresses that refer to each other.
+.version 8.1
+.target sm_70
+.address_size 64
+
+.visible .entry lev_swap(
+	.param .u64 lev_swap_param_0,
+	.param .u64 lev_swap_param_1,
+	.param .u64 lev_swap_param_2,
+	.param .u32 lev_swap_param_3,
+	.param .u32 lev_swap_param_4
+)                                       // @lev_swap
+{
+	.local .align 4 .b8 	__local_depot1[16392];
+	.reg .b64 	%SP;
+	.reg .b64 	%SPL;
+	.reg .pred 	%p<8>;
+	.reg .b16 	%rs<3>;
+	.reg .b32 	%r<28>;
+	.reg .b64 	%rd<45>;
+
+// %bb.0:
+	mov.u64 	%SPL, __local_depot1;
+	cvta.local.u64 	%SP, %SPL;
+	ld.param.u32 	%r12, [lev_swap_param_4];
+	ld.param.u32 	%r11, [lev_swap_param_3];
+	ld.param.u64 	%rd23, [lev_swap_param_2];
+	add.u64 	%rd39, %SP, 0;
+	mov.u32 	%r13, %ctaid.x;
+	mov.u32 	%r14, %ntid.x;
+	mov.u32 	%r15, %tid.x;
+	mad.lo.s32 	%r16, %r13, %r14, %r15;
+	setp.lt.s32 	%p1, %r12, 0;
+	@%p1 bra 	$L__BB1_3;
+// %bb.1:
+	cvta.to.local.u64 	%rd38, %rd39;
+	add.s32 	%r1, %r12, 1;
+	mov.b32 	%r24, 0;
+$L__BB1_2:                              // =>This Inner Loop Header: Depth=1
+	.pragma "nounroll";
+	st.local.u32 	[%rd38], %r24;
+	add.s32 	%r24, %r24, 1;
+	add.s64 	%rd38, %rd38, 4;
+	setp.eq.s32 	%p2, %r1, %r24;
+	@%p2 bra 	$L__BB1_3;
+	bra.uni 	$L__BB1_2;
+$L__BB1_3:
+	cvta.to.global.u64 	%rd1, %rd23;
+	cvt.s64.s32 	%rd3, %r16;
+	cvt.s64.s32 	%rd5, %r12;
+	setp.lt.s32 	%p3, %r11, 1;
+	@%p3 bra 	$L__BB1_11;
+// %bb.4:
+	ld.param.u64 	%rd22, [lev_swap_param_0];
+	ld.param.u64 	%rd24, [lev_swap_param_1];
+	cvta.to.global.u64 	%rd25, %rd24;
+	cvta.to.global.u64 	%rd26, %rd22;
+	mul.wide.s32 	%rd28, %r11, %r16;
+	mul.wide.s32 	%rd29, %r12, %r16;
+	add.s64 	%rd4, %rd26, %rd28;
+	add.s64 	%rd6, %rd25, %rd29;
+	add.s64 	%rd7, %rd4, -1;
+	add.u64 	%rd41, %SP, 8196;
+	mov.b32 	%r25, 1;
+	add.u64 	%rd40, %SP, 0;
+	setp.lt.s32 	%p4, %r12, 1;
+	bra.uni 	$L__BB1_5;
+$L__BB1_10:                             //   in Loop: Header=BB1_5 Depth=1
+	add.s32 	%r5, %r25, 1;
+	setp.eq.s32 	%p7, %r25, %r11;
+	mov.u64 	%rd39, %rd41;
+	mov.u64 	%rd40, %rd41;
+	mov.u32 	%r25, %r5;
+	mov.u64 	%rd41, %rd11;
+	@%p7 bra 	$L__BB1_11;
+$L__BB1_5:                              // =>This Loop Header: Depth=1
+                                        //     Child Loop BB1_7 Depth 2
+	.pragma "nounroll";
+	mov.u64 	%rd11, %rd40;
+	st.u32 	[%rd41], %r25;
+	@%p4 bra 	$L__BB1_10;
+// %bb.6:                               //   in Loop: Header=BB1_5 Depth=1
+	cvt.u64.u32 	%rd33, %r25;
+	add.s64 	%rd13, %rd7, %rd33;
+	add.s64 	%rd44, %rd41, 4;
+	add.s64 	%rd43, %rd11, 4;
+	mov.u32 	%r26, %r12;
+	mov.u64 	%rd42, %rd6;
+	bra.uni 	$L__BB1_7;
+$L__BB1_9:                              //   in Loop: Header=BB1_7 Depth=2
+	st.u32 	[%rd44], %r27;
+	add.s64 	%rd44, %rd44, 4;
+	add.s64 	%rd43, %rd43, 4;
+	add.s64 	%rd42, %rd42, 1;
+	add.s32 	%r26, %r26, -1;
+	setp.eq.s32 	%p6, %r26, 0;
+	@%p6 bra 	$L__BB1_10;
+$L__BB1_7:                              //   Parent Loop BB1_5 Depth=1
+                                        // =>  This Inner Loop Header: Depth=2
+	.pragma "nounroll";
+	ld.global.u8 	%rs1, [%rd13];
+	ld.global.u8 	%rs2, [%rd42];
+	setp.eq.s16 	%p5, %rs1, %rs2;
+	ld.u32 	%r27, [%rd43+-4];
+	@%p5 bra 	$L__BB1_9;
+// %bb.8:                               //   in Loop: Header=BB1_7 Depth=2
+	ld.u32 	%r19, [%rd43];
+	min.s32 	%r20, %r19, %r27;
+	ld.u32 	%r21, [%rd44+-4];
+	min.s32 	%r22, %r21, %r20;
+	add.s32 	%r27, %r22, 1;
+	bra.uni 	$L__BB1_9;
+$L__BB1_11:
+	shl.b64 	%rd34, %rd5, 2;
+	add.s64 	%rd35, %rd39, %rd34;
+	ld.u32 	%r23, [%rd35];
+	shl.b64 	%rd36, %rd3, 2;
+	add.s64 	%rd37, %rd1, %rd36;
+	st.global.u32 	[%rd37], %r23;
+	ret;
+}

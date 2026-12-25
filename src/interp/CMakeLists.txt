@@ -1,5 +1,5 @@
 # Module ptx.
-gw_module(interp SOURCES decode.cpp float.cpp integer.cpp interp.cpp machine.cpp memory.cpp DEPS gw_ptx gw_mathlib gw_runtime gw_base)
+gw_module(interp SOURCES decode.cpp float.cpp integer.cpp interp.cpp machine.cpp memory.cpp video.cpp DEPS gw_ptx gw_mathlib gw_runtime gw_base)
 gw_test(interp MODULE ptx SOURCES tests/contract_test.cpp LIBS gw_interp)
 if(GW_BUILD_TESTS)
   # Runs a kernel both ways: in the interpreter and as machine code of its lowered form.
@@ -7,5 +7,10 @@ if(GW_BUILD_TESTS)
   target_link_libraries(gw_experiment PUBLIC gw_interp gw_test_support)
 endif()
 gw_test(interp_ops MODULE ptx SOURCES tests/ops_test.cpp LIBS gw_experiment)
+gw_test(interp_math MODULE ptx SOURCES tests/math_test.cpp LIBS gw_experiment)
 gw_test(interp_machine MODULE ptx SOURCES tests/machine_test.cpp LIBS gw_experiment)
 gw_test(interp_fuzz MODULE ptx SOURCES tests/fuzz_test.cpp LIBS gw_experiment)
+gw_test(interp_kernels MODULE ptx SOURCES tests/kernels_test.cpp LIBS gw_experiment)
+if(GW_BUILD_TESTS)
+  target_compile_definitions(test_interp_kernels PRIVATE GW_PTX_CORPUS="${CMAKE_CURRENT_SOURCE_DIR}/../ptx/tests/corpus")
+endif()

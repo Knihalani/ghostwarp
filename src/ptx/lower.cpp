@@ -1,13 +1,13 @@
 // lower(), describe(): one kernel with everything it reaches, as a module of its own.
 #include "ptx/lower.h"
 
-#include <llvm/Analysis/TargetLibraryInfo.h>
+#include <llvm/Analysis/AssumptionCache.h>
+#include <llvm/Analysis/TargetTransformInfo.h>
+#include <llvm/IR/Dominators.h>
 #include <llvm/IR/InstIterator.h>
+#include <llvm/IR/PassManager.h>
 #include <llvm/IR/Verifier.h>
-#include <llvm/Passes/PassBuilder.h>
 #include <llvm/Support/raw_ostream.h>
-#include <llvm/TargetParser/Host.h>
-#include <llvm/TargetParser/Triple.h>
 #include <llvm/Transforms/Scalar/SROA.h>
 #include <llvm/Transforms/Utils/Local.h>
 
@@ -23,30 +23,22 @@ namespace {
 constexpr const char* kDataLayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128";
 constexpr const char* kTriple = "x86_64-unknown-linux-gnu";
 
-// SROA with everything it needs. Setting up the analysis managers costs more than running the pass on a small function.
+// SROA with just the analyses it asks for: a PassBuilder with all of LLVM's costs more than running the pass on a small function.
 class RegistersToValues {
  public:
-  RegistersToValues() : library_(llvm::Triple(kTriple)) {
-    library_.disableAllFunctions();  // no function is a library function here, whatever its name
-    functions_.registerPass([this] { return llvm::TargetLibraryAnalysis(library_); });
-    llvm::PassBuilder builder;
-    builder.registerModuleAnalyses(modules_);
-    builder.registerCGSCCAnalyses(sccs_);
-    builder.registerFunctionAnalyses(functions_);
-    builder.registerLoopAnalyses(loops_);
-    builder.crossRegisterProxies(loops_, functions_, sccs_, modules_);
+  RegistersToValues() {
+    analyses_.registerPass([] { return llvm::PassInstrumentationAnalysis(); });
+    analyses_.registerPass([] { return llvm::TargetIRAnalysis(); });
+    analyses_.registerPass([] { return llvm::AssumptionAnalysis(); });
+    analyses_.registerPass([] { return llvm::DominatorTreeAnalysis(); });
   }
   void run(llvm::Function& f) {
-    llvm::SROAPass(llvm::SROAOptions::PreserveCFG).run(f, functions_);
-    functions_.clear(f, f.getName());
+    llvm::SROAPass(llvm::SROAOptions::PreserveCFG).run(f, analyses_);
+    analyses_.clear(f, f.getName());
   }
 
  private:
-  llvm::TargetLibraryInfoImpl library_;
-  llvm::LoopAnalysisManager loops_;
-  llvm::FunctionAnalysisManager functions_;
-  llvm::CGSCCAnalysisManager sccs_;
-  llvm::ModuleAnalysisManager modules_;
+  llvm::FunctionAnalysisManager analyses_;
 };
 
 // Arrays that did not turn into values. Of functions that call each other, all count, although not all may be active at once.
@@ -71,7 +63,6 @@ ModuleLowering::ModuleLowering(const KernelView& v, llvm::LLVMContext& c, const 
 }
 
 Lowered ModuleLowering::run() {
-  info.ftz = choose_ftz_mode(view);
   RegistersToValues registers;
   for (const Function* source : view.functions) {
     llvm::Function& f = *function(*source);
@@ -81,6 +72,7 @@ Lowered ModuleLowering::run() {
     remove_undefined_operands(f);
     resolve_flushes(f, info.ftz);
     rebuild_addresses(f);
+    tidy(f);
     mark_parameter_loads(f);
   }
   std::string why;

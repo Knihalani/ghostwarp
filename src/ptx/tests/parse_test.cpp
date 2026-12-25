@@ -55,6 +55,11 @@ TEST(Parser, SyntaxErrorsCarryTheLine) {
       {".visible .entry k() {\n  .reg .b32 %a;\n  .reg .b32 %a;\n  ret;\n}\n", 6, "%a"},
       {".visible .entry k() {\nx:\n  ret;\nx:\n  ret;\n}\n", 7, "x"},
       {"}\n", 4, ""},
+      {".visible .entry k() {\n  .reg .b32 %a;\n  vadd4.u32.u32.u32 %a.b4, %a, %a, %a;\n}\n", 6, "selector"},
+      {".visible .entry k() {\n  .reg .b32 %a;\n  vadd4.u32.u32.u32 %a.b13, %a, %a, %a;\n}\n", 6, "selector"},
+      {".visible .entry k() {\n  .reg .b32 %a;\n  vadd2.u32.u32.u32 %a, %a.h4, %a, %a;\n}\n", 6, "selector"},
+      {".visible .entry k() {\n  .reg .b32 %a;\n  vadd.u32.u32.u32 %a, %a, %a, %a;\n}\n", 6, "operand c"},
+      {".visible .entry k() {\n  .reg .b32 %a;\n  vadd.u32.u32 %a, %a, %a;\n}\n", 6, "three types"},
   };
   for (const auto& c : cases) {
     const Error e = error_of({c.text});
@@ -79,16 +84,28 @@ TEST(Parser, NeverCrashesOnDamagedText) {
   }
 }
 
+// What a later PTX version may add. What such a directive declares is unknown where it is used.
+TEST(Parser, UnknownDirectivesAreIgnored) {
+  const auto s = parse({".profile fast, 3\n.visible .layout(.x(1, 2)) y\n.visible .entry k()\n.later_hint 4\n{\n  .reg .b32 %a;\n  .hint \"text\", {1,\n 2}; mov.u32 %a, 1;\n"
+                        "  .mark 7\n  {\n    mov.u32 %a, 2;\n  }\n  ret;\n}\n.table t\n{\n  .entry nobody() { }\n}\n.visible .entry last() .language \"cuda c++\", 0x7 .maxnreg 9 { ret; }\n"});
+  ASSERT_TRUE(s);
+  EXPECT_EQ(std::vector<std::string>(s->kernels().begin(), s->kernels().end()), (std::vector<std::string>{"k", "last"}));
+  EXPECT_EQ(s->ast().find("k")->code.size(), 3u);
+  const Error e = error_of({".array .u32 a[4];\n.visible .entry k() {\n  .reg .b64 %a;\n  mov.u64 %a, a;\n  ret;\n}\n"});
+  EXPECT_EQ(e.code, GW_ERROR_INVALID_PTX);
+  EXPECT_TRUE(e.detail.starts_with("line 7: ")) << e.detail;
+}
+
 // An instruction this front end does not know must not keep a program from loading, only the kernels that use it from running.
 TEST(Parser, UnknownInstructionsFailWhereTheyAreUsed) {
   const auto s = parse({".visible .entry good() { ret; }\n.visible .entry bad() {\n  .reg .f32 %f<4>;\n  tex.2d.v4.f32.f32 {%f0, %f1, %f2, %f3}, [image, {%f0, %f1}];\n  ret;\n}\n"
-                        ".func helper() {\n  .reg .b32 %a;\n  vadd4.u32.u32.u32 %a, %a, %a, %a;\n  ret;\n}\n.visible .entry indirect() { call helper; ret; }\n"
+                        ".func helper() {\n  .reg .b32 %a;\n  sust.b.1d.b32.trap [surface, {%a}], %a;\n  ret;\n}\n.visible .entry indirect() { call helper; ret; }\n"
                         ".visible .entry rounding() {\n  .reg .f32 %f;\n  add.rx.f32 %f, %f, %f;\n  ret;\n}\n"});
   ASSERT_TRUE(s);
   llvm::LLVMContext c;
   EXPECT_TRUE(ptx::lower(*s, "good", c).ok());
   const struct { const char* kernel; const char* line; const char* part; } cases[] = {
-      {"bad", "line 7: ", "tex.2d.v4.f32.f32"}, {"indirect", "line 12: ", "vadd4.u32.u32.u32"}, {"rounding", "line 18: ", "add.rx.f32"}};
+      {"bad", "line 7: ", "tex.2d.v4.f32.f32"}, {"indirect", "line 12: ", "sust.b.1d.b32.trap"}, {"rounding", "line 18: ", "add.rx.f32"}};
   for (const auto& x : cases) {
     const auto r = ptx::lower(*s, x.kernel, c);
     ASSERT_FALSE(r.ok()) << x.kernel;

@@ -7,7 +7,6 @@
 #include <random>
 
 #include "experiment.h"
-#include "mathlib/mathlib.h"
 
 namespace {
 
@@ -18,7 +17,9 @@ constexpr uint32_t kThreads = 1024;
 constexpr int kMaxSources = 5;
 
 struct Operation {
-  std::string text;                  // "add.u32 D, A, B": capital letters stand for registers, E for the fifth source, Q for a second result
+  // "add.u32 D, A, B": capital letters stand for registers, E for the fourth source, F for the fifth, Q for a second result, M for the address of global memory
+  // that belongs to the thread and the operation.
+  std::string text;
   std::string dest;                  // type: "u32", "pred", ...
   std::vector<std::string> sources;
 };
@@ -98,6 +99,7 @@ std::string kernel_text(const std::vector<Operation>& batch) {
     }
     regs += "  .reg " + declared(o.dest) + " %d" + id + ";\n  .reg .pred %q" + id + ";\n";
     substitute('D', "%d" + id);
+    substitute('M', "%out+" + offset(2));
     const bool has_second = o.text.find('Q') != std::string::npos;
     substitute('Q', "%q" + id);
     code += "  " + line + ";\n";
@@ -106,8 +108,8 @@ std::string kernel_text(const std::vector<Operation>& batch) {
     if (has_second) code += "  selp.b16 %t, 1, 0, %q" + id + ";\n  st.global.b16 [%out+" + offset(1) + "], %t;\n";
   }
   return ".version 8.5\n.target sm_90\n.address_size 64\n.visible .entry ops(.param .u64 in, .param .u64 out) {\n"
-         "  .reg .b64 %in, %out, %at;\n  .reg .b32 %i;\n  .reg .b16 %t;\n" + regs +
-         "  ld.param.u64 %in, [in];\n  ld.param.u64 %out, [out];\n  mov.u32 %i, %tid.x;\n  mul.wide.u32 %at, %i, 8;\n"
+         "  .shared .align 16 .b8 cells[" + std::to_string(16 * kThreads) + "];\n  .reg .b64 %in, %out, %at;\n  .reg .b32 %i, %cell;\n  .reg .b16 %t;\n" + regs +
+         "  ld.param.u64 %in, [in];\n  ld.param.u64 %out, [out];\n  mov.u32 %i, %tid.x;\n  mul.wide.u32 %at, %i, 8;\n  shl.b32 %cell, %i, 4;\n"
          "  add.u64 %in, %in, %at;\n  add.u64 %out, %out, %at;\n" + code + "  ret;\n}\n";
 }
 
@@ -256,6 +258,46 @@ TEST(Operations, Bits) {
   check(l);
 }
 
+// Video instructions: every kind, signedness and way to use the third operand.
+TEST(Operations, Video) {
+  const std::vector<std::string> types = {"u32", "s32"};
+  const std::vector<std::string> source = {"b32", "b32", "b32"};
+  std::vector<Operation> l;
+  for (const std::string& a : types) {
+    for (const std::string& b : types) {
+      for (const std::string& d : types) {
+        const std::string t = "." + d + "." + a + "." + b;
+        for (const std::string op : {"vadd", "vsub", "vabsdiff", "vmin", "vmax"}) {
+          l.push_back({op + t + " D, A, B", "b32", source}), l.push_back({op + t + ".sat D, A, B", "b32", source});
+          l.push_back({op + t + ".sat D.b2, A.h1, B.b0, C", "b32", source}), l.push_back({op + t + " D.h1, A.b3, B, C", "b32", source});
+          for (const std::string then : {".add", ".min", ".max"}) l.push_back({op + t + then + " D, A, B.h0, C", "b32", source}), l.push_back({op + t + ".sat" + then + " D, A, B, C", "b32", source});
+        }
+        for (const std::string op : {"vadd", "vsub", "vavrg", "vabsdiff", "vmin", "vmax"}) {
+          l.push_back({op + "2" + t + " D, A, B, C", "b32", source}), l.push_back({op + "2" + t + ".sat D.h1, A.h03, B.h21, C", "b32", source});
+          l.push_back({op + "4" + t + ".sat D, A, B, C", "b32", source}), l.push_back({op + "4" + t + ".add D.b310, A.b0246, B.b1357, C", "b32", source});
+        }
+        for (const std::string scale : {"", ".shr7", ".shr15", ".sat", ".sat.shr7"}) {
+          l.push_back({"vmad" + t + scale + " D, A, B.h1, C", "b32", source}), l.push_back({"vmad" + t + scale + " D, -A, B, C", "b32", source});
+          l.push_back({"vmad" + t + scale + " D, A, B, -C", "b32", source}), l.push_back({"vmad" + t + ".po" + scale + " D, A.b2, B, C", "b32", source});
+        }
+      }
+      for (const std::string cmp : {".eq", ".ne", ".lt", ".le", ".gt", ".ge"}) {
+        const std::string t = "." + a + "." + b + cmp;
+        l.push_back({"vset" + t + " D, A.b1, B", "b32", source}), l.push_back({"vset" + t + ".max D, A, B, C", "b32", source});
+        l.push_back({"vset2" + t + " D.h0, A, B, C", "b32", source}), l.push_back({"vset4" + t + ".add D, A, B, C", "b32", source});
+      }
+    }
+    for (const std::string& d : types) {
+      for (const std::string mode : {".clamp", ".wrap"}) {
+        const std::string t = "." + d + "." + a + ".u32" + mode;
+        l.push_back({"vshl" + t + " D, A, B", "b32", source}), l.push_back({"vshl" + t + " D.b1, A.h0, B.b3, C", "b32", source});
+        l.push_back({"vshr" + t + ".sat D, A, B", "b32", source}), l.push_back({"vshr" + t + ".min D, A, B.b0, C", "b32", source});
+      }
+    }
+  }
+  check(l);
+}
+
 TEST(Operations, Comparisons) {
   std::vector<Operation> l;
   const std::vector<std::string> ordered = {"eq", "ne", "lt", "le", "gt", "ge"}, unordered = {"equ", "neu", "ltu", "leu", "gtu", "geu", "num", "nan"};
@@ -314,7 +356,7 @@ TEST(Operations, FloatArithmetic) {
   for (const std::string& ftz : {"", ".ftz"}) {
     for (const char* op : {"add", "sub", "mul"}) add(l, op + ftz + ".sat.f32", 2, "f32");
     add(l, "fma.rn" + ftz + ".sat.f32", 3, "f32");
-    add(l, "div.full" + ftz + ".f32", 2, "f32");
+    add(l, "div.full" + ftz + ".f32", 2, "f32"), add(l, "div.approx" + ftz + ".f32", 2, "f32");
   }
   add(l, "rcp.approx.ftz.f64", 1, "f64"), add(l, "rsqrt.approx.ftz.f64", 1, "f64");
   check(l);
@@ -377,8 +419,26 @@ TEST(Operations, Conversions) {
   check(l);
 }
 
+// The value left in memory and the value returned, in both memories.
+TEST(Operations, Atomics) {
+  std::vector<Operation> l;
+  const auto both = [&](const std::string& op, const std::string& t, int sources) {
+    const std::string operands = sources == 3 ? "B, C" : "B";
+    for (const auto& [space, address] : {std::pair<std::string, std::string>{"shared", "[cells+%cell]"}, {"global", "[M]"}}) {
+      const std::string first = "st." + space + "." + t + " " + address + ", A; atom." + space + "." + op + "." + t + " D, " + address + ", " + operands;
+      l.push_back({first, t, std::vector<std::string>(size_t(sources), t)});
+      l.push_back({first + "; ld." + space + "." + t + " D, " + address, t, std::vector<std::string>(size_t(sources), t)});
+    }
+  };
+  for (const char* t : {"b32", "b64"}) for (const char* op : {"and", "or", "xor", "exch"}) both(op, t, 2);
+  for (const char* t : {"b16", "b32", "b64"}) both("cas", t, 3);
+  for (const std::string& t : kWords) for (const char* op : {"add", "min", "max"}) both(op, t, 2);
+  for (const char* op : {"inc", "dec"}) both(op, "u32", 2);
+  both("add", "f32", 2), both("add", "f64", 2), both("add.noftz", "f16", 2);
+  check(l);
+}
+
 TEST(Operations, Approximations) {
-  if (!gw::mathlib::lookup("gw.approx.sin.f32")) GTEST_SKIP() << "the math library is not there yet";
   std::vector<Operation> l;
   for (const char* op : {"rcp", "sqrt", "rsqrt", "sin", "cos", "lg2", "ex2", "tanh"}) {
     add(l, std::string(op) + ".approx.f32", 1, "f32"), add(l, std::string(op) + ".approx.ftz.f32", 1, "f32");

@@ -114,7 +114,7 @@ Type source_type(const Inst& inst, size_t i) {
     case Op::BarWarpSync: return Type::U32;
     case Op::Vote: return i == 1 ? Type::Pred : Type::U32;
     case Op::Match: case Op::Redux: return i == 1 ? t : Type::U32;
-    case Op::Shfl: return Type::B32;
+    case Op::Shfl: case Op::Video: return Type::B32;
     case Op::Ld: case Op::Bra: case Op::Call: return Type::None;
     case Op::St: case Op::Red: return i == 0 ? Type::None : t;
     case Op::Atom: return i == 1 ? Type::None : t;
@@ -128,6 +128,7 @@ Type dest_type(const Inst& inst) {
     case Op::Popc: case Op::Clz: case Op::Bfind: case Op::Match: return Type::U32;
     case Op::Mul: case Op::Mad: return inst.has(Mod::Wide) ? wide_type(inst.type) : inst.type;
     case Op::Dp4a: case Op::Dp2a: return inst.type == Type::U32 && inst.type2 == Type::U32 ? Type::U32 : Type::S32;
+    case Op::Video: return Type::B32;
     default: return inst.type;
   }
 }

@@ -19,6 +19,7 @@ constexpr ModName kMods[] = {
     {"ftz", Mod::Ftz}, {"noftz", Mod::Noftz}, {"sat", Mod::Sat}, {"cc", Mod::Cc}, {"NaN", Mod::NaN},
     {"lo", Mod::Lo}, {"hi", Mod::Hi}, {"wide", Mod::Wide}, {"approx", Mod::Approx}, {"full", Mod::Full},
     {"xorsign", Mod::Xorsign}, {"abs", Mod::Abs}, {"relu", Mod::Relu}, {"pzo", Mod::Pzo}, {"satfinite", Mod::Satfinite},
+    {"po", Mod::Po}, {"shr7", Mod::Shr7}, {"shr15", Mod::Shr15},
     {"eq", Mod::Eq}, {"ne", Mod::Ne}, {"lt", Mod::Lt}, {"le", Mod::Le}, {"gt", Mod::Gt}, {"ge", Mod::Ge},
     {"ls", Mod::Ls}, {"hs", Mod::Hs}, {"equ", Mod::Equ}, {"neu", Mod::Neu}, {"ltu", Mod::Ltu}, {"leu", Mod::Leu},
     {"gtu", Mod::Gtu}, {"geu", Mod::Geu}, {"num", Mod::Num}, {"nan", Mod::Nan},
@@ -58,7 +59,7 @@ struct Row {
 #define SMALL "u8 s8 b8 "
 #define BITS "b16 b32 b64 "
 #define FLOATS "f16 bf16 f32 f64 "
-#define VIDEO "u8 u16 u32 s8 s16 s32 "
+#define WORDS "u32 s32"
 constexpr Row kRows[] = {
     {"add", Op::Add, 3, 3, ROUNDING "ftz sat cc", INTS FLOATS "u16x2 s16x2 f16x2 bf16x2 f32x2 / f16 bf16"},
     {"sub", Op::Sub, 3, 3, ROUNDING "ftz sat cc", INTS FLOATS "u16x2 s16x2 f16x2 bf16x2 f32x2 / f16 bf16"},
@@ -152,6 +153,32 @@ constexpr Row kRows[] = {
     {"alloca", Op::Alloca, 2, 3, "", "u32 u64"},
 
     {"trap", Op::Trap, 0, 0, "", ""},
+
+    // The types are dtype.atype.btype, for vset atype.btype.
+    {"vadd", Op::Video, 3, 4, "sat add min max", WORDS " / " WORDS},
+    {"vsub", Op::Video, 3, 4, "sat add min max", WORDS " / " WORDS},
+    {"vabsdiff", Op::Video, 3, 4, "sat add min max", WORDS " / " WORDS},
+    {"vmin", Op::Video, 3, 4, "sat add min max", WORDS " / " WORDS},
+    {"vmax", Op::Video, 3, 4, "sat add min max", WORDS " / " WORDS},
+    {"vshl", Op::Video, 3, 4, "sat clamp wrap add min max", WORDS " / " WORDS},
+    {"vshr", Op::Video, 3, 4, "sat clamp wrap add min max", WORDS " / " WORDS},
+    {"vmad", Op::Video, 4, 4, "po sat shr7 shr15", WORDS " / " WORDS},
+    {"vset", Op::Video, 3, 4, "eq ne lt le gt ge add min max", WORDS " / " WORDS},
+    {"vadd2", Op::Video, 4, 4, "sat add", WORDS " / " WORDS},
+    {"vsub2", Op::Video, 4, 4, "sat add", WORDS " / " WORDS},
+    {"vavrg2", Op::Video, 4, 4, "sat add", WORDS " / " WORDS},
+    {"vabsdiff2", Op::Video, 4, 4, "sat add", WORDS " / " WORDS},
+    {"vmin2", Op::Video, 4, 4, "sat add", WORDS " / " WORDS},
+    {"vmax2", Op::Video, 4, 4, "sat add", WORDS " / " WORDS},
+    {"vset2", Op::Video, 4, 4, "eq ne lt le gt ge add", WORDS " / " WORDS},
+    {"vadd4", Op::Video, 4, 4, "sat add", WORDS " / " WORDS},
+    {"vsub4", Op::Video, 4, 4, "sat add", WORDS " / " WORDS},
+    {"vavrg4", Op::Video, 4, 4, "sat add", WORDS " / " WORDS},
+    {"vabsdiff4", Op::Video, 4, 4, "sat add", WORDS " / " WORDS},
+    {"vmin4", Op::Video, 4, 4, "sat add", WORDS " / " WORDS},
+    {"vmax4", Op::Video, 4, 4, "sat add", WORDS " / " WORDS},
+    {"vset4", Op::Video, 4, 4, "eq ne lt le gt ge add", WORDS " / " WORDS},
+
     // No observable effect on a CPU.
     {"prefetch", Op::Hint, 1, 1, SPACES HINTS, "*"},
     {"prefetchu", Op::Hint, 1, 1, SPACES HINTS, "*"},

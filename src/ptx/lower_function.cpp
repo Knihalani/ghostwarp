@@ -381,6 +381,7 @@ void FunctionLowering::computation(const Inst& inst) {
     case Op::Bfe: case Op::Bfi: case Op::Bmsk: case Op::Szext: return bit_field(inst);
     case Op::Dp4a: case Op::Dp2a: return dot_product(inst);
     case Op::Clmad: return carryless_multiply(inst);
+    case Op::Video: return video(inst);
     case Op::Testp: return class_test(inst);
     case Op::Set: case Op::Setp: return compare(inst);
     case Op::Selp: case Op::Slct: return select(inst);

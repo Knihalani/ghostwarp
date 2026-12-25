@@ -102,7 +102,8 @@ class Parser {
   // module scope
   void module_directive(const Token& d);
   bool common_directive(const Token& d);   // allowed at module scope and in functions: .loc, .file, .pragma, .section
-  void skip_group();
+  void ignore_directive(const Token& d);
+  uint32_t skip_group();
   void alias();
   void attributes(DeclType* type);
 
@@ -141,6 +142,7 @@ class Parser {
   const OpInfo* opcode(Inst* inst);
   void operands(Inst* inst);
   void call_operands(Inst* inst);
+  void video_operands(Inst* inst, const OpInfo& info);  // parse_video.cpp
   void check_types(Inst* inst, const OpInfo& info) const;
   void check_operands(Inst* inst, const OpInfo& info) const;
   Operand operand();

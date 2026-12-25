@@ -64,7 +64,7 @@ std::string kernel(const std::string& params, const std::string& code) { return 
 
 TEST(Lowering, ParametersAreLoadedOnceInTheEntryBlock) {
   const Lowered l(kernel(".param .u64 p, .param .u32 n",
-                         "  .reg .b64 %p;\n  .reg .b32 %n, %i;\n  .reg .pred %c;\n  mov.u32 %i, 0;\n$loop:\n  ld.param.u64 %p, [p];\n  st.global.u32 [%p], %i;\n"
+                         "  .reg .b64 %p;\n  .reg .b32 %n, %i;\n  .reg .pred %c;\n  ld.param.u32 %i, [n];\n  mul.lo.u32 %i, %i, 0;\n$loop:\n  ld.param.u64 %p, [p];\n  st.global.u32 [%p], %i;\n"
                          "  ld.param.u32 %n, [n];\n  add.u32 %i, %i, 1;\n  setp.lt.u32 %c, %i, %n;\n  @%c bra $loop;\n"));
   ASSERT_TRUE(l.f) << l.error.detail;
   const auto loads = l.all<llvm::LoadInst>();
@@ -177,6 +177,20 @@ TEST(Lowering, FlushModes) {
   EXPECT_EQ(mode("  add.ftz.f32 %f, %f, %f;\n  mul.ftz.f32 %f, %f, %f;\n"), FtzMode::Mxcsr);
   EXPECT_EQ(mode("  add.ftz.f32 %f, %f, %f;\n  mul.f32 %f, %f, %f;\n"), FtzMode::Mixed);
   EXPECT_EQ(mode("  add.ftz.f32 %f, %f, %f;\n  add.f64 %d, %d, %d;\n"), FtzMode::Mixed);
+}
+
+// Where the hardware flushes there is no need to do it again, except where LLVM may remove the operation: x * 1 is x to it.
+TEST(Lowering, FlushesThatTheHardwareDoesNotDo) {
+  const auto comparisons = [](const std::string& op) {
+    const Lowered l(kernel(".param .u64 p", "  .reg .b64 %a;\n  .reg .f32 %f;\n  ld.param.u64 %a, [p];\n  ld.global.f32 %f, [%a];\n  " + op + ";\n  st.global.f32 [%a], %f;\n"));
+    EXPECT_TRUE(l.f) << l.error.detail;
+    return l.all<llvm::FCmpInst>().size();
+  };
+  EXPECT_EQ(comparisons("mul.ftz.f32 %f, %f, %f"), 0u);
+  EXPECT_EQ(comparisons("mul.ftz.f32 %f, %f, 0f40000000"), 0u);
+  EXPECT_EQ(comparisons("mul.ftz.f32 %f, %f, 0f3F800000"), 1u);
+  EXPECT_EQ(comparisons("add.ftz.f32 %f, %f, 0f80000000"), 1u);
+  EXPECT_EQ(comparisons("abs.ftz.f32 %f, %f"), 1u);
 }
 
 TEST(Lowering, IndirectCallsBecomeASwitch) {

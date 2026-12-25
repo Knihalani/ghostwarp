@@ -19,6 +19,9 @@ void resolve_flushes(llvm::Function& f, FtzMode mode);
 // A private variable that is read before it is written gives undef, and branching on undef is undefined behaviour: reads 0 instead.
 void remove_undefined_operands(llvm::Function& f);
 
+// Folds what is obvious (x + 0) and removes instructions whose results nobody uses: address arithmetic that rebuild_addresses() replaced, for example.
+void tidy(llvm::Function& f);
+
 // Loads from the parameter block get !invariant.load.
 void mark_parameter_loads(llvm::Function& f);
 
