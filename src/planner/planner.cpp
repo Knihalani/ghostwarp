@@ -58,6 +58,7 @@ rt::Counter g_inline("launches.inline");
 
 constexpr uint32_t kMaxWindow = 1024;        // operations looked at together
 constexpr double kWorthPlanningNs = 20000;   // a window expected to be shorter than this runs as submitted
+constexpr double kAloneWorthPlanningNs = 200000;  // single-core time from which a launch without neighbours is planned as well
 
 class Planner final : public rt::Executor {
  public:
@@ -113,6 +114,9 @@ class Planner final : public rt::Executor {
     a.writes_host = rt::arena_stats().host_allocations != 0 && may_write_host(op);
     // Fusion and tiling need launches whose threads can be regrouped freely and whose memory accesses are known.
     a.wants_company = op.plan->info->free_iteration_space() && op.plan->summary->footprint.known && !op.plan->info->host_visible_effects;
+    // An estimate that is not trusted may be far too low, in particular if a parameter decides how often a loop runs.
+    const double guess = double(op.launch.nblocks) * op.launch.threads_per_block * (op.plan->summary->trip_slots.empty() ? 5 : 200);
+    a.worth_planning = registry_wants_single_launches() && (e.trusted ? e.ns : std::max(e.ns, guess)) >= kAloneWorthPlanningNs;
     return a;
   }
 

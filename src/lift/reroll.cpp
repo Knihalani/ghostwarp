@@ -19,6 +19,7 @@ static bool interpolate(const Poly& a, const Poly& b, int k, Poly& out);
 // Finds an expression in the symbol k that is `a` for k = 0 and `b` for k = 1.
 static bool interpolate(E a, E b, int k, E& out) {
   if (a == b) { out = a; return true; }
+  count_visit();
   if (!a || !b || a->k != b->k || a->ty != b->ty || a->op != b->op || a->aux != b->aux || a->a.size() != b->a.size()) return false;
   if (!a->steps.empty() || !b->steps.empty()) return false;
   Poly p;
@@ -143,6 +144,7 @@ bool same_step(const Step& a, const Step& b) {
 }
 bool same_value(E a, E b) {
   if (a == b) return true;
+  count_visit();
   if (!a || !b || a->k != b->k || a->ty != b->ty || a->op != b->op) return false;
   if (a->k == Kind::Int) {
     const E x = sole_atom(a->p), y = sole_atom(b->p);

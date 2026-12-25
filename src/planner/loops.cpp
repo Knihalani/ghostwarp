@@ -28,7 +28,7 @@ namespace {
 using Id = PendingGraph::Id;
 
 constexpr double kChunkNs = 10000;
-constexpr uint64_t kWarmupIterations = 16;   // at most: run launch by launch until the tuner knows the kernels
+constexpr uint64_t kWarmupIterations = 16;   // at most: run launch by launch until the tuner knows the kernels and has chosen their variants
 constexpr double kTeamMaxNs = 200'000;       // of one core. Longer launches are better off with the plain path, which balances them
 
 // A contiguous part of the loop: iterations [first, last) of `reps` repetitions.
@@ -112,7 +112,10 @@ class LoopAction final : public Action {
     for (uint32_t k = 0; k < loop_.period; k++) {
       l.set(loop_, 0, k);
       const jit::PlanClass& c = *l.op.plan->cls;
-      if (!c.best.load() || !jit::estimate(*l.op.plan, l.op.launch).trusted) return false;
+      // The tuner counts choices, and a loop makes one for all its launches. Without this a race would last for hundreds of loops, all of them run by the
+      // variant that was there first, which is the interpreter.
+      const bool racing = c.tuning.load(std::memory_order_acquire) == 1;
+      if (!c.best.load() || racing || !jit::estimate(*l.op.plan, l.op.launch).trusted) return false;
     }
     return true;
   }

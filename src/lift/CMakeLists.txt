@@ -6,7 +6,7 @@ gw_module(lift SOURCES
     kernels/convolve_avx512.cpp kernels/convolve_baseline.cpp kernels/nbody_avx512.cpp kernels/nbody_baseline.cpp kernels/product_avx512.cpp kernels/product_baseline.cpp
   DEPS gw_plancore gw_analysis gw_dense gw_prim gw_base LLVM)
 gw_isa_sources(gw_lift avx512base program_avx512.cpp kernels/convolve_avx512.cpp kernels/nbody_avx512.cpp kernels/product_avx512.cpp)
-gw_test(lift MODULE analysis SOURCES tests/contract_test.cpp tests/canary_test.cpp LIBS gw_lift)
+gw_test(lift MODULE analysis SOURCES tests/contract_test.cpp tests/canary_test.cpp tests/expression_test.cpp LIBS gw_lift)
 gw_test(corpus MODULE analysis SOURCES tests/corpus_test.cpp tests/corpus.cpp LIBS gw_lift)
 gw_test(mutation MODULE analysis SOURCES tests/mutation_test.cpp tests/mutate.cpp tests/corpus.cpp LIBS gw_lift)
 gw_test(lift_pass MODULE analysis SOURCES tests/pass_test.cpp tests/sort_test.cpp LIBS gw_api gw_planner)

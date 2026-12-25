@@ -25,6 +25,7 @@ struct Admission {
   bool trusted = false;              // jit::Estimate::trusted: false means never inline
   bool writes_host = true;           // may write GW_MEM_HOST memory. With an unknown footprint: whether any exists (ArenaStats::host_allocations)
   bool wants_company = false;        // of a kind that gains from being planned together with its neighbours
+  bool worth_planning = false;       // long enough to be shown to the passes even if it is alone: a library routine may replace it
 };
 
 // Runs operations. The planner implements it; make_inorder_executor() is the trivial one used in runtime tests and for GW_PASSES=none.

@@ -60,7 +60,18 @@ void Knowledge::record_plain(const jit::LaunchPlan& plan, uint64_t ns) {
   if (plan.any_grid()) return;
   std::lock_guard g(mu_);
   if (plain_.size() >= kMaxEntries) plain_.clear();
-  plain_[&plan].add(ns);
+  PlainMean& mean = plain_[&plan];
+  if (const bool settled = plan.cls->tuning.load(std::memory_order_acquire) == 2; settled != mean.settled) {
+    mean = {};
+    mean.settled = settled;
+  }
+  mean.add(ns);
+}
+
+uint64_t Knowledge::settled_runs(const jit::LaunchPlan& plan) const {
+  std::lock_guard g(mu_);
+  auto it = plain_.find(&plan);
+  return it == plain_.end() || !it->second.settled ? 0 : it->second.runs;
 }
 
 PendingGraph::History Knowledge::plain_history(const jit::LaunchPlan& plan) const {

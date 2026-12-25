@@ -301,7 +301,7 @@ gwResult Device::Impl::launch(jit::LaunchPlan* plan, Dim3 grid, const void* para
 
   // Start a window, or join the one that is open.
   const bool join = leading && may_defer && !a.writes_host && !log.failed() && (company || !log.empty());
-  if (leading && !join && !log.failed() && !reports_enabled() && !tracing()) {
+  if (leading && !join && !a.worth_planning && !log.failed() && !reports_enabled() && !tracing()) {
     uint64_t epoch = 0;
     {
       std::lock_guard guard(log);

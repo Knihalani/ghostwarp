@@ -42,9 +42,9 @@ Not there yet. The interfaces exist and answer "not implemented", or propose not
 
 Different from the design:
 
-- **A launch that finds the log empty and has no company is run at once, and no pass sees it** (`Device::Impl::launch` in `src/runtime/device.cpp`, `run_now` in section 9). `lift` would often replace even a
-  single launch, but it is not asked. So "launch, sync, launch, sync" runs the kernel as written. With reports or tracing switched on every launch goes through the planner, which means that **reports change what
-  runs**: do not conclude from a report what a program does without them. `bench/headline.py` reads the counters of the timed run instead.
+- **A short launch that finds the log empty and has no company is run at once, and no pass sees it** (`Device::Impl::launch` in `src/runtime/device.cpp`, `run_now` in section 9). From an estimated 200 us of one core on
+  (`Admission::worth_planning`) a lone launch goes through the planner, so that `lift` and `place` can replace it. With reports or tracing switched on every launch does, so **reports can still change what runs**
+  for short launches. `bench/headline.py` reads the counters of the timed run instead.
 - **FP32_FAITHFUL_INT8 does not add outliers in fp64**, although the comment in `dense.h` says so. Blocks with outliers are computed with fp32 multiply-adds, and data with many of them goes to the bf16 route.
 - **`lift` asks `dense` only for EXACT products.** The bits `fp32faithful` and `bf16` have no effect on CUDA programs.
 - **`aot`, `osbypass` and `fft` stand alone.** gwcc does not embed precompiled images, the runtime does not use the memory routines of `osbypass`, and `prim` has its own FFT. They are built and tested, but no program
@@ -311,7 +311,7 @@ first, not who wins. A `LaunchLoop` can be expanded into its launches by passes 
 | 550 | `loops` | planner | runs the `LaunchLoop`s that `lift` and `time-tile` left: fused across launches, columns, nested, parallel, serial |
 | 600 | `fuse` | planner | launches with aligned conflicts run tile by tile (~8 KB per buffer per step); dead temporaries live in scratch; joint code for hot groups |
 | 650 | `prune` | later | interval twins, certified cheap routes, value guards |
-| 700 | `place` | planner | streaming stores when outputs exceed twice the aggregate L2 and are not re-read, prefetch distances |
+| 700 | `place` | planner | streaming stores when outputs exceed the L3 (and twice the aggregate L2) and are not re-read by the launch; only once the tuner has settled, and only while they beat the plain path |
 
 Rules for passes: prove or do nothing; consult `contract(nodes)`; never run longer than 5% of the expected saving or 1 ms on something new (go to the background and store a recipe); recipes are
 pointer-independent and re-validated by binding; `feedback` turns off what loses. Fusion legality compares base, strides, offset **and width** of accesses. A dead temporary may live in scratch only if

@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <numeric>
 #include <set>
+#include <unordered_map>
+#include <unordered_set>
 
 #include "lift/effects.h"
 
@@ -69,11 +71,13 @@ static E detached_steps(E e) {
   }
   return c;
 }
-E detach(E e) {
+using Detached = std::unordered_map<E, E>;
+static E detach(E e, Detached& known);
+static E detach_inside(E e, Detached& known) {
   if (e->k == Kind::Fold) return detached_steps(e);
   bool changed = false;
   std::vector<E> a;
-  for (E x : e->a) a.push_back(detach(x)), changed |= a.back() != x;
+  for (E x : e->a) a.push_back(detach(x, known)), changed |= a.back() != x;
   if (e->k == Kind::Int) {
     Poly sum;
     for (const auto& t : e->p.terms) {
@@ -81,7 +85,7 @@ E detach(E e) {
       for (int i = 0; i < 4 && factor(t.first, i); i++) {
         const int s = factor(t.first, i);
         const Symbol S = symbol_info(s);
-        const E q = S.k == SymbolKind::Atom ? detach(S.e) : S.e;
+        const E q = S.k == SymbolKind::Atom ? detach(S.e, known) : S.e;
         changed |= q != S.e;
         product = product * (q != S.e ? poly_of(q) : symbol(s));
       }
@@ -95,19 +99,31 @@ E detach(E e) {
   if (e->k == Kind::FCmp) return make_fcmp(e->aux, a[0], a[1]);
   return e;
 }
-static void collect_folds(E e, std::vector<E>& out) {
+static E detach(E e, Detached& known) {
+  if (const auto it = known.find(e); it != known.end()) return it->second;
+  const E r = detach_inside(e, known);
+  known[e] = r;
+  return r;
+}
+E detach(E e) {
+  Detached known;
+  return detach(e, known);
+}
+static void collect_folds(E e, std::vector<E>& out, std::unordered_set<E>& seen) {
+  if (!seen.insert(e).second) return;
   if (e->k == Kind::Fold || e->k == Kind::Recurrence) {
     if (std::find(out.begin(), out.end(), e) == out.end()) out.push_back(e);
     return;
   }
-  for (E x : e->a) collect_folds(x, out);
+  for (E x : e->a) collect_folds(x, out, seen);
   for (const auto& t : e->p.terms)
     for (int i = 0; i < 4 && factor(t.first, i); i++)
-      if (const Symbol& S = symbol_info(factor(t.first, i)); S.k == SymbolKind::Atom) collect_folds(S.e, out);
+      if (const Symbol& S = symbol_info(factor(t.first, i)); S.k == SymbolKind::Atom) collect_folds(S.e, out, seen);
 }
 std::vector<E> folds_in(E e) {
   std::vector<E> out;
-  collect_folds(e, out);
+  std::unordered_set<E> seen;
+  collect_folds(e, out, seen);
   return out;
 }
 int64_t constant_value(const Poly& p) {

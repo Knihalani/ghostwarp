@@ -120,6 +120,33 @@ TEST_F(LiftPass, HistogramIsReplacedAndExact) {
   EXPECT_EQ(lifted.host(), expected);
 }
 
+// A program that waits after every launch, without reports, which would send every launch through the planner anyway.
+TEST_F(LiftPass, LaunchesWithoutNeighboursAreReplaced) {
+  gwEnableReports(0);
+  const auto skipped = [] {
+    uint64_t v = 0;
+    EXPECT_EQ(gwCounterGet("threads.skipped", &v), GW_OK);
+    return v;
+  };
+  const int n = 3000000, blocks = (n + 255) / 256;
+  const std::vector<unsigned char> bytes = random_values<unsigned char>(size_t(n), 5);
+  const Buffer<unsigned char> data(bytes);
+  Buffer<int> bins(std::vector<int>(256, 0));
+  gwDeviceSync();
+  int launches = 0, replaced = 0;
+  for (; launches < 12; launches++) {
+    const uint64_t before = skipped();
+    module_->kernel("histogram")({uint32_t(blocks), 1, 1}, {256, 1, 1}, data, bins, n);
+    ASSERT_EQ(gwDeviceSync(), GW_OK);
+    replaced = skipped() - before == uint64_t(blocks) * 256 ? replaced + 1 : 0;
+    if (launches < 3) gwQuiesce();               // a background thread analyses the kernel, meanwhile launches run as written
+  }
+  EXPECT_GE(replaced, 6);
+  std::vector<int> expected(256, 0);
+  for (unsigned char b : bytes) expected[b] += launches;
+  EXPECT_EQ(bins.host(), expected);
+}
+
 TEST_F(LiftPass, FourierNeedsPermission) {
   const int n = 3000;
   const std::vector<float> values = random_values<float>(size_t(2 * n), 9);

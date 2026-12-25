@@ -29,6 +29,8 @@ class Knowledge {
   double plain_ns(const jit::LaunchPlan& plan, const GwLaunch& launch) const;
   void record_plain(const jit::LaunchPlan& plan, uint64_t ns);
   PendingGraph::History plain_history(const jit::LaunchPlan& plan) const;
+  // Launches on the plain path since the tuner settled on a variant. What a launch cost before that says nothing about the next one.
+  uint64_t settled_runs(const jit::LaunchPlan& plan) const;
 
   // A kernel dies. Signatures cannot be traced back to kernels, and recipes may hold code derived from it: everything goes.
   void forget_all();
@@ -36,10 +38,11 @@ class Knowledge {
  private:
   static constexpr size_t kMaxEntries = 8192;  // per table; a full table is emptied, which costs one round of planning
   struct Mean { uint64_t runs = 0; double ns = 0; void add(uint64_t sample); };
+  struct PlainMean : Mean { bool settled = false; };  // of launches since the tuner made its choice, or before it
   mutable std::mutex mu_;
   std::unordered_map<uint64_t, std::shared_ptr<const void>> recipes_;
   std::unordered_map<uint64_t, Mean> histories_;
-  std::unordered_map<const jit::LaunchPlan*, Mean> plain_;
+  std::unordered_map<const jit::LaunchPlan*, PlainMean> plain_;
 };
 
 // The usual recipe of a pass: how fast its action turned out to be, against the launches one by one. Kept under the signature of the nodes.

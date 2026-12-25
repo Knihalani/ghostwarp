@@ -24,8 +24,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 SOURCES = os.path.join(HERE, "headline")
 
-# Two settings that a user can make. By default a kernel may run on any back end, and a launch that finds the machine idle starts at once, without any planner
-# pass (library calls instead of loops, for example). GW_BACKEND=wfv allows vector code only, GW_PROFILE=1 sends every launch through the planner.
+# Two settings that a user can make. By default a kernel may run on any back end, and a short launch that finds the machine idle starts at once, without any
+# planner pass. GW_BACKEND=wfv allows vector code only, GW_PROFILE=1 sends every launch through the planner.
 SETTINGS = "GW_BACKEND=wfv;GW_PROFILE=1"
 
 

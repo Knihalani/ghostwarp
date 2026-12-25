@@ -4,6 +4,7 @@
 #include <cstring>
 #include <numeric>
 #include <sstream>
+#include <unordered_set>
 
 #include "base/types.h"
 #include "lift/expression.h"
@@ -261,38 +262,60 @@ std::vector<Step> replace(const std::vector<Step>& v, int s, const Poly& by) {
   return r;
 }
 
-bool uses(const Poly& p, const SymbolTest& f, const ExprTest& g) {
-  for (const auto& x : p.terms)
-    for (int i = 0; i < 4; i++) {
-      const int s = factor(x.first, i);
-      if (!s) break;
-      if (f(s)) return true;
-      const Symbol& S = symbol_info(s);
-      if (S.k == SymbolKind::Atom && uses(S.e, f, g)) return true;
-      if (S.k == SymbolKind::Quotient && uses(S.P, f, g)) return true;
-    }
-  return false;
-}
-bool uses(const Step& n, const SymbolTest& f, const ExprTest& g) {
-  return (n.x && uses(n.x, f, g)) || (n.y && uses(n.y, f, g)) || (n.guard && uses(n.guard, f, g)) || uses(n.T, f, g) ||
-         std::any_of(n.body.begin(), n.body.end(), [&](const Step& b) { return uses(b, f, g); });
-}
-bool uses(E e, const SymbolTest& f, const ExprTest& g) {
-  if (g(e)) return true;
-  if (e->k == Kind::Recurrence) {  // its own placeholders are bound, not free
-    const RecurrenceView r(e);
-    const ExprTest inner = [&](E x) {
-      for (int i = 0; i < r.states; i++)
-        if (x == r.ph(i)) return false;
-      return g(x);
-    };
-    for (int i = 0; i < r.states; i++)
-      if (uses(r.init(i), f, g) || uses(r.step(i), f, inner)) return true;
-    return uses(r.T(), f, g);
+namespace {
+class Search {  // visits every node once
+ public:
+  Search(const SymbolTest& f, const ExprTest& g, const Search* outer = nullptr) : f_(f), g_(g), outer_(outer) {}
+  bool in(const Poly& p) {
+    for (const auto& x : p.terms)
+      for (int i = 0; i < 4; i++) {
+        const int s = factor(x.first, i);
+        if (!s) break;
+        if (!symbols_.insert(s).second) continue;
+        if (f_(s)) return true;
+        const Symbol& S = symbol_info(s);
+        if (S.k == SymbolKind::Atom && in(S.e)) return true;
+        if (S.k == SymbolKind::Quotient && in(S.P)) return true;
+      }
+    return false;
   }
-  return uses(e->p, f, g) || std::any_of(e->a.begin(), e->a.end(), [&](E x) { return uses(x, f, g); }) ||
-         std::any_of(e->steps.begin(), e->steps.end(), [&](const Step& n) { return uses(n, f, g); });
-}
+  bool in(const Step& n) {
+    return (n.x && in(n.x)) || (n.y && in(n.y)) || (n.guard && in(n.guard)) || in(n.T) || std::any_of(n.body.begin(), n.body.end(), [&](const Step& b) { return in(b); });
+  }
+  bool in(E e) {
+    // Whatever an outer search has seen without success has nothing for this one either, because it looks for less.
+    for (const Search* s = outer_; s; s = s->outer_) if (s->nodes_.contains(e)) return false;
+    if (!nodes_.insert(e).second) return false;
+    count_visit();
+    if (g_(e)) return true;
+    if (e->k == Kind::Recurrence) {  // its own placeholders are bound, not free
+      const RecurrenceView r(e);
+      const ExprTest inner = [&](E x) {
+        for (int i = 0; i < r.states; i++)
+          if (x == r.ph(i)) return false;
+        return g_(x);
+      };
+      Search steps(f_, inner, this);
+      for (int i = 0; i < r.states; i++)
+        if (in(r.init(i)) || steps.in(r.step(i))) return true;
+      return in(r.T());
+    }
+    return in(e->p) || std::any_of(e->a.begin(), e->a.end(), [&](E x) { return in(x); }) ||
+           std::any_of(e->steps.begin(), e->steps.end(), [&](const Step& n) { return in(n); });
+  }
+
+ private:
+  const SymbolTest& f_;
+  const ExprTest& g_;
+  const Search* outer_;
+  std::unordered_set<E> nodes_;
+  std::unordered_set<int> symbols_;
+};
+}  // namespace
+
+bool uses(const Poly& p, const SymbolTest& f, const ExprTest& g) { return Search(f, g).in(p); }
+bool uses(const Step& n, const SymbolTest& f, const ExprTest& g) { return Search(f, g).in(n); }
+bool uses(E e, const SymbolTest& f, const ExprTest& g) { return Search(f, g).in(e); }
 
 bool uses(E e, E what) { return uses(e, no_symbol, [what](E x) { return x == what; }); }
 bool uses(const Step& n, E what) { return uses(n, no_symbol, [what](E x) { return x == what; }); }
@@ -360,6 +383,11 @@ static std::string list(const std::vector<E>& v, const char* separator) {
   return s + ")";
 }
 std::string to_string(E e) {
+  struct Level {
+    Level() { if (!ctx->printing++) ctx->printed = 0; }
+    ~Level() { ctx->printing--; }
+  } level;
+  if (++ctx->printed > 1000) return "..";         // more than anybody reads
   switch (e->k) {
     case Kind::Int: return to_string(e->p);
     case Kind::FloatConst: {

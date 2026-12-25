@@ -111,7 +111,7 @@ bool config_set(Config& c, std::string_view name, std::string_view v, std::strin
   if (name == "GW_PROFILE") return flag(c.profile);
   if (name == "GW_TRACE") return text(c.trace);
   if (name == "GW_DUMP") return text(c.dump_dir);
-  if (name == "GW_LOCK_DIR") return true;  // tools/cpu-lock
+  if (name.starts_with("GW_LOCK_")) return true;  // tools/cpu-lock
   return fail("unknown variable");
 }
 

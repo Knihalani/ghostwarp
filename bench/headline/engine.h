@@ -38,7 +38,7 @@ inline void settle() {
 }
 
 // What the engine counted during the timed runs, that is, since settle(). `launch` then runs once more with reports switched on. That is a separate experiment:
-// with reports every launch goes through the planner, while otherwise a launch that finds the machine idle starts at once and no pass sees it.
+// with reports every launch goes through the planner, while otherwise a short launch that finds the machine idle starts at once and no pass sees it.
 inline std::string describe(const std::function<double()>& launch) {
   std::string text = ", \"counters\": {";
   bool first = true;

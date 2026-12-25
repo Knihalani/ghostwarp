@@ -5,6 +5,8 @@
 // float sums through the order-preserving scan of module prim, anything else one round after the other.
 #include <string.h>
 
+#include <unordered_set>
+
 #include "ghostwarp/prim.h"
 #include "lift/combine.h"
 #include "lift/program.h"
@@ -69,7 +71,9 @@ Rounds rounds_of(E e, const std::vector<int>& outer) {
       if (x == v.ph(i)) return true;
     return false;
   };
+  std::unordered_set<E> hoisted;
   const std::function<void(E)> hoist = [&](E x) {  // the largest subexpressions without state go into the block program
+    if (!hoisted.insert(x).second) return;
     if (x->k == Kind::FloatConst || (x->k == Kind::Int && x->p.is_constant()) || is_state(x)) return;
     if (!uses(x, no_symbol, is_state)) {
       r.step->bind_input(x, v.states + int(r.data_at.size()));

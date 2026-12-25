@@ -155,6 +155,8 @@ struct Context {
   int unique = 0;
   int64_t wraps = 0;            // coefficients that did not fit 64 bits, see Exact
   int64_t work = 0;             // nodes requested so far: the time limit of a lift
+  int64_t visits = 0;           // see count_visit()
+  int printing = 0, printed = 0;  // to_string(E): depth, and nodes so far
 };
 extern thread_local Context* ctx;
 
@@ -196,6 +198,11 @@ class Assume {
 int new_symbol(SymbolKind k, const std::string& name, Int128 lo = -kInfinite, Int128 hi = kInfinite);
 int new_counter(const Poly& T);
 inline const Symbol& symbol_info(int s) { return ctx->symbols[size_t(s)]; }
+// Expressions share their parts, so there can be exponentially more ways to a node than nodes. Everything that walks through them without creating nodes, which
+// are counted by themselves, remembers where it has been or at least counts its steps here. The limit is about a second for a whole lift.
+inline void count_visit() {
+  if (++ctx->visits > 20'000'000) throw Refusal("too complicated");
+}
 
 // Bounds of p over everything the path condition allows.
 Bounds range(const Poly& p, int depth = 0);
