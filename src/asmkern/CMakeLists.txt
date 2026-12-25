@@ -1,0 +1,13 @@
+# Module asmkern: kernels in generated, measured assembly. S/*.S are committed; "python3 gen/generate.py" rebuilds them, gen/search.py tunes them.
+set(asm S/gemm.S S/star.S S/life.S S/smm.S S/scatter.S S/vmath.S)
+gw_module(asmkern SOURCES asmkern.cpp incumbent.cpp gemm_i8x6.cpp radix_pairs.cpp ${asm} DEPS gw_base)
+gw_isa_sources(gw_asmkern avx512 incumbent.cpp)
+gw_isa_sources(gw_asmkern amx gemm_i8x6.cpp)
+gw_test(asmkern SOURCES tests/asmkern_test.cpp LIBS gw_asmkern)
+if(GW_BUILD_TESTS)
+  find_package(Python3 COMPONENTS Interpreter QUIET)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME asmkern.generated_files_match COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/gen/generate.py --check)
+    set_tests_properties(asmkern.generated_files_match PROPERTIES LABELS asmkern.asmkern ENVIRONMENT PYTHONDONTWRITEBYTECODE=1)
+  endif()
+endif()
