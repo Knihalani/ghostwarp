@@ -1,0 +1,154 @@
+// why: judge 1: random kernel 704.11, wrong with every back end that shared one structurizer
+// kernels: judge
+.version 6.0
+.target sm_70
+.address_size 64
+.visible .entry f11_64_1_1_5_1(
+	.param .u64 f11_64_1_1_5_1_param_0,
+	.param .u64 f11_64_1_1_5_1_param_1,
+	.param .u64 f11_64_1_1_5_1_param_2,
+	.param .u64 f11_64_1_1_5_1_param_3,
+	.param .u64 f11_64_1_1_5_1_param_4,
+	.param .u32 f11_64_1_1_5_1_param_5,
+	.param .u32 f11_64_1_1_5_1_param_6,
+	.param .f32 f11_64_1_1_5_1_param_7
+)                                       // @f11_64_1_1_5_1
+{
+	.reg .pred 	%p<19>;
+	.reg .b32 	%r<53>;
+	.reg .f32 	%f<35>;
+	.reg .b64 	%rd<12>;
+	ld.param.f32 	%f20, [f11_64_1_1_5_1_param_7];
+	ld.param.u32 	%r23, [f11_64_1_1_5_1_param_6];
+	ld.param.u64 	%rd3, [f11_64_1_1_5_1_param_0];
+	ld.param.u64 	%rd4, [f11_64_1_1_5_1_param_3];
+	cvta.to.global.u64 	%rd1, %rd4;
+	ld.param.u64 	%rd5, [f11_64_1_1_5_1_param_2];
+	cvta.to.global.u64 	%rd2, %rd5;
+	cvta.to.global.u64 	%rd6, %rd3;
+	mov.u32 	%r25, %ctaid.x;
+	ld.param.u32 	%r26, [f11_64_1_1_5_1_param_5];
+	mov.u32 	%r27, %ntid.x;
+	mov.u32 	%r28, %tid.x;
+	mad.lo.s32 	%r1, %r25, %r27, %r28;
+	mov.u32 	%r29, %ctaid.y;
+	mov.u32 	%r30, %ntid.y;
+	mov.u32 	%r31, %tid.y;
+	mad.lo.s32 	%r32, %r29, %r30, %r31;
+	mad.lo.s32 	%r2, %r32, %r26, %r1;
+	mul.wide.s32 	%rd7, %r2, 4;
+	add.s64 	%rd8, %rd6, %rd7;
+	ld.global.u32 	%r43, [%rd8];
+	mad.lo.s32 	%r4, %r1, 3, %r32;
+	cvt.rn.f32.s32 	%f1, %r1;
+	min.s32 	%r5, %r4, %r1;
+	sub.rn.f32 	%f2, %f1, %f1;
+	abs.s32 	%r6, %r23;
+	cvt.s32.s8 	%r33, %r23;
+	setp.le.s32 	%p4, %r33, %r4;
+	setp.le.f32 	%p5, %f20, 0fC0380000;
+	or.pred  	%p1, %p5, %p4;
+	shl.b32 	%r34, %r1, 3;
+	add.s32 	%r7, %r2, %r34;
+	mul.rn.f32 	%f3, %f1, 0f40880000;
+	add.s32 	%r8, %r23, 1;
+	mov.b32 	%r47, 9;
+	mov.f32 	%f28, 0f3F000000;
+	setp.lt.s32 	%p11, %r23, 1;
+	mov.u32 	%r52, %r2;
+	mov.f32 	%f34, %f28;
+$L__BB11_1:                             // =>This Loop Header: Depth=1
+                                        //     Child Loop BB11_2 Depth 2
+                                        //       Child Loop BB11_3 Depth 3
+                                        //         Child Loop BB11_11 Depth 4
+	xor.b32  	%r35, %r43, %r23;
+	setp.lt.s32 	%p6, %r35, %r5;
+	shr.u32 	%r36, %r43, 2;
+	setp.gt.s32 	%p7, %r36, %r43;
+	and.pred  	%p2, %p6, %p7;
+	shr.u32 	%r12, %r43, 18;
+	sub.s32 	%r37, %r1, %r12;
+	setp.gt.s32 	%p8, %r37, %r23;
+	setp.lt.u32 	%p9, %r12, %r6;
+	and.pred  	%p3, %p8, %p9;
+$L__BB11_2:                             //   Parent Loop BB11_1 Depth=1
+                                        // =>  This Loop Header: Depth=2
+                                        //       Child Loop BB11_3 Depth 3
+                                        //         Child Loop BB11_11 Depth 4
+	mov.f32 	%f7, %f34;
+	mov.u32 	%r13, %r52;
+	bra.uni 	$L__BB11_3;
+$L__BB11_14:                            //   in Loop: Header=BB11_3 Depth=3
+	neg.f32 	%f34, %f32;
+$L__BB11_17:                            //   in Loop: Header=BB11_3 Depth=3
+	mov.f32 	%f28, %f20;
+	@%p1 bra 	$L__BB11_3;
+	bra.uni 	$L__BB11_2;
+$L__BB11_3:                             //   Parent Loop BB11_1 Depth=1
+                                        //     Parent Loop BB11_2 Depth=2
+                                        // =>    This Loop Header: Depth=3
+                                        //         Child Loop BB11_11 Depth 4
+	setp.lt.s32 	%p10, %r47, 1;
+	@%p10 bra 	$L__BB11_18;
+	add.s32 	%r47, %r47, -1;
+	@%p2 bra 	$L__BB11_9;
+	@%p11 bra 	$L__BB11_17;
+	setp.leu.f32 	%p12, %f28, %f1;
+	mov.f32 	%f32, %f2;
+	@%p12 bra 	$L__BB11_8;
+	sqrt.rn.f32 	%f32, %f20;
+$L__BB11_8:                             //   in Loop: Header=BB11_3 Depth=3
+	sub.s32 	%r39, %r1, %r52;
+	setp.gt.s32 	%p13, %r39, %r23;
+	setp.lt.s32 	%p14, %r52, %r6;
+	and.pred  	%p15, %p13, %p14;
+	@!%p15 bra 	$L__BB11_14;
+	bra.uni 	$L__BB11_10;
+$L__BB11_10:                            //   in Loop: Header=BB11_3 Depth=3
+	sqrt.rn.f32 	%f23, %f20;
+	setp.eq.s32 	%p16, %r23, 1;
+	mov.u32 	%r50, %r8;
+	@%p16 bra 	$L__BB11_16;
+$L__BB11_11:                            //   Parent Loop BB11_1 Depth=1
+                                        //     Parent Loop BB11_2 Depth=2
+                                        //       Parent Loop BB11_3 Depth=3
+                                        // =>      This Inner Loop Header: Depth=4
+	mov.f32 	%f32, %f2;
+	@%p12 bra 	$L__BB11_13;
+	mov.f32 	%f32, %f23;
+$L__BB11_13:                            //   in Loop: Header=BB11_11 Depth=4
+	mov.u32 	%r52, %r12;
+	@!%p3 bra 	$L__BB11_14;
+	bra.uni 	$L__BB11_15;
+$L__BB11_15:                            //   in Loop: Header=BB11_11 Depth=4
+	add.s32 	%r50, %r50, -1;
+	setp.gt.u32 	%p18, %r50, 2;
+	@%p18 bra 	$L__BB11_11;
+$L__BB11_16:                            //   in Loop: Header=BB11_3 Depth=3
+	neg.f32 	%f34, %f32;
+	mov.u32 	%r52, %r12;
+	bra.uni 	$L__BB11_17;
+$L__BB11_9:                             //   in Loop: Header=BB11_1 Depth=1
+	sub.s32 	%r40, %r1, %r13;
+	and.b32  	%r41, %r40, 31;
+	add.s32 	%r42, %r41, 1;
+	rem.u32 	%r43, %r7, %r42;
+	add.rn.f32 	%f22, %f3, %f7;
+	cvt.rmi.f32.f32 	%f28, %f22;
+	mov.u32 	%r52, %r13;
+	mov.f32 	%f34, %f7;
+	bra.uni 	$L__BB11_1;
+$L__BB11_18:
+	shl.b32 	%r38, %r2, 2;
+	mul.wide.s32 	%rd9, %r38, 4;
+	add.s64 	%rd10, %rd2, %rd9;
+	st.global.u32 	[%rd10], %r52;
+	st.global.u32 	[%rd10+4], %r43;
+	st.global.u32 	[%rd10+8], %r4;
+	add.s64 	%rd11, %rd1, %rd9;
+	st.global.f32 	[%rd11], %f28;
+	st.global.f32 	[%rd11+4], %f1;
+	st.global.f32 	[%rd11+8], %f34;
+	ret;
+                                        // -- End function
+}
