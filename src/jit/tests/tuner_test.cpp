@@ -1,0 +1,165 @@
+// tuner_test.cpp - races, special variants, learned costs. Run times are made up by the tests, so nothing depends on the machine.
+#include <cmath>
+
+#include "engine_fixture.h"
+
+using namespace gw;
+using jit::BackendId;
+using jit::Tuner;
+
+namespace {
+
+class Tuning : public gwt::EngineTest {
+ protected:
+  void SetUp() override {
+    EngineTest::SetUp();
+    config_for_tests().tune = true;
+    config_for_tests().background = false;  // compiled when asked for: every launch is reproducible
+  }
+  // The scale kernel over 1024 numbers with factor n. `ns`: time per thread that is reported for a variant.
+  template <class Cost> const jit::Variant* launch(jit::Kernel& k, int32_t n, Cost ns, uint32_t grid = 64, const analysis::ConcreteFootprint* fp = nullptr) {
+    data_.assign(size_t(grid) * 16, 3);
+    gwt::Call call(grid, 16);
+    call.with(data_.data(), n);
+    jit::LaunchPlan* p = *k.plan({grid, 1, 1}, {16, 1, 1}, 0, 0);
+    call.launch.plan = p;
+    auto c = Tuner::get().choose(*p, call.launch, fp);
+    if (!c.ok()) { ADD_FAILURE() << c.error().detail; return nullptr; }
+    for (uint32_t i = 0; i < c->n; i++) EXPECT_TRUE(jit::admissible(*c->v[i], *p, call.launch, fp));
+    const jit::Variant* used = nullptr;
+    for (uint32_t b = 0; b < grid; b += 16) {
+      used = Tuner::get().pick(*c, *p, b / 16);
+      used->blocks(&call.launch, &rt::worker_ctx(0), b, b + 16);
+      Tuner::get().report(*p, used, 256, uint64_t(256 * ns(*used)));
+    }
+    for (int32_t v : data_) EXPECT_EQ(v, 3 * n);
+    return used;
+  }
+  static jit::PlanClass& class_of(jit::Kernel& k, uint32_t grid = 64) { return *(*k.plan({grid, 1, 1}, {16, 1, 1}, 0, 0))->cls; }
+  std::shared_ptr<jit::Program> program() { return gwt::IrProgram().kernel(gwt::kScaleIR, gwt::scale_info()).load(); }
+
+ private:
+  std::vector<int32_t> data_;
+};
+
+double always_1000(const jit::Variant&) { return 1000; }
+
+}  // namespace
+
+TEST_F(Tuning, TheFasterVariantWinsWhateverItsProposalSaid) {
+  wfv->use_guards = false;
+  jit::Proposal a, b, c;
+  a.spec.tile.rows = 1, a.cost = 1.0;
+  b.spec.tile.rows = 2, b.cost = 1.1;
+  c.spec.tile.rows = 3, c.cost = 1.2;
+  wfv->proposals = {a, b, c};
+  auto prog = program();
+  jit::Kernel& k = **prog->kernel("scale");
+  auto cost = [](const jit::Variant& v) { return v.spec.tile.rows == 2 ? 500.0 : 1000.0; };
+  for (int i = 0; i < 80; i++) launch(k, i, cost);
+  EXPECT_EQ(class_of(k).tuning, 2);
+  EXPECT_EQ(class_of(k).best.load()->spec.tile.rows, 2);
+  EXPECT_EQ(launch(k, 1000, cost)->spec.tile.rows, 2);
+}
+
+TEST_F(Tuning, GuardedCodeStaysInUseAfterSettling) {
+  auto prog = program();
+  jit::Kernel& k = **prog->kernel("scale");
+  auto cost = [](const jit::Variant& v) { return v.traits.guards.empty() ? 1000.0 : 300.0; };
+  for (int i = 0; i < 200; i++) launch(k, 7, cost);
+  EXPECT_EQ(class_of(k).tuning, 2);
+  const jit::Variant* special = launch(k, 7, cost);
+  ASSERT_EQ(special->traits.guards.size(), 1u);
+  EXPECT_EQ(special->traits.guards[0].kind, jit::Guard::SlotEquals);
+  EXPECT_EQ(special->traits.guards[0].value, 7u);
+  EXPECT_TRUE(launch(k, 8, cost)->traits.guards.empty());  // another factor: the general one
+  EXPECT_EQ(launch(k, 7, cost), special);
+  // The new value stays: it gets a variant as well.
+  for (int i = 0; i < 100; i++) launch(k, 9, cost);
+  EXPECT_EQ(launch(k, 9, cost)->traits.guards[0].value, 9u);
+  EXPECT_EQ(launch(k, 7, cost), special);
+}
+
+TEST_F(Tuning, SpecialCodeThatIsNotFasterGoes) {
+  auto prog = program();
+  jit::Kernel& k = **prog->kernel("scale");
+  for (int i = 0; i < 200; i++) launch(k, 7, always_1000);
+  EXPECT_TRUE(launch(k, 7, always_1000)->traits.guards.empty());
+  EXPECT_EQ(class_of(k).special.load(), nullptr);
+  EXPECT_EQ(class_of(k).tuning, 2);
+}
+
+TEST_F(Tuning, ChangingParametersNeverGetSpecialCode) {
+  auto prog = program();
+  jit::Kernel& k = **prog->kernel("scale");
+  for (int i = 0; i < 200; i++) launch(k, i, always_1000, 64 + uint32_t(i % 2) * 16);
+  EXPECT_EQ(class_of(k).special.load(), nullptr);
+  EXPECT_LE(compiles(), 3u);  // one variant, and one or two that could have relied on alignment
+}
+
+TEST_F(Tuning, FactsAboutPointersNeedTheFootprint) {
+  // Two pointer slots; the fake back end reports every NoAlias guard it gets.
+  auto prog = gwt::IrProgram().kernel(gwt::kSaxpyIR, gwt::saxpy_info()).load();
+  jit::Kernel& k = **prog->kernel("saxpy");
+  if (k.summary().footprint.accesses.empty()) GTEST_SKIP() << "analysis::summarise is a stub";
+  jit::Variant v;
+  v.traits.guards = {{jit::Guard::NoAlias, 1, 2}};
+  jit::LaunchPlan& p = **k.plan({4, 1, 1}, {16, 1, 1}, 0, 0);
+  gwt::Saxpy s(4, 16);
+  analysis::ConcreteFootprint fp;
+  fp.known = true;
+  fp.accesses.resize(2);
+  fp.accesses[0].slot = 1, fp.accesses[0].mode = analysis::Mode::Write, fp.accesses[0].hull = {1000, 1100};
+  fp.accesses[1].slot = 2, fp.accesses[1].mode = analysis::Mode::Read, fp.accesses[1].hull = {1100, 1200};
+  EXPECT_TRUE(jit::admissible(v, p, s.launch, &fp));
+  fp.accesses[1].hull = {1099, 1200};
+  EXPECT_FALSE(jit::admissible(v, p, s.launch, &fp));
+  fp.accesses[0].mode = analysis::Mode::Read;
+  EXPECT_TRUE(jit::admissible(v, p, s.launch, &fp));
+  fp.known = false;
+  EXPECT_FALSE(jit::admissible(v, p, s.launch, &fp));
+  EXPECT_FALSE(jit::admissible(v, p, s.launch, nullptr));
+}
+
+TEST_F(Tuning, DecisionsSurviveTheProcess) {
+  gwt::TemporaryDirectory dir;
+  jit::engine().disk = jit::DiskCache(dir.path);
+  jit::Proposal a, b;
+  a.spec.tile.rows = 1, a.cost = 1.0;
+  b.spec.tile.rows = 2, b.cost = 1.1;
+  wfv->proposals = {a, b};
+  auto cost = [](const jit::Variant& v) { return (v.spec.tile.rows == 2 ? 500.0 : 1000.0) * (v.traits.guards.empty() ? 1 : 0.5); };
+  {
+    auto prog = program();
+    jit::Kernel& k = **prog->kernel("scale");
+    for (int i = 0; i < 200; i++) launch(k, 7, cost);
+    ASSERT_EQ(class_of(k).best.load()->spec.tile.rows, 2);
+  }
+  const uint64_t before = compiles();
+  auto prog = program();
+  jit::Kernel& k = **prog->kernel("scale");
+  const jit::Variant* first = launch(k, 7, cost);
+  EXPECT_EQ(first->spec.tile.rows, 2);
+  EXPECT_EQ(first->traits.guards.size(), 1u);
+  EXPECT_EQ(compiles(), before);
+}
+
+TEST_F(Tuning, CostsAreLearnedPerGridWhenTheSummaryDoesNotKnow) {
+  auto prog = program();
+  jit::Kernel& k = **prog->kernel("scale");
+  jit::LaunchPlan& p = **k.plan({64, 1, 1}, {16, 1, 1}, 0, 0);
+  gwt::Call call(64, 16);
+  int32_t x[1024];
+  call.with(&x[0], 1);
+  const jit::Estimate before = jit::estimate(p, call.launch);
+  const bool known = !analysis::has_unknown(k.summary().cost);
+  EXPECT_EQ(before.trusted, known);
+  EXPECT_GT(before.ns, 0);
+  for (int i = 0; i < 40; i++) launch(k, 1, always_1000);
+  const jit::Estimate after = jit::estimate(p, call.launch);
+  EXPECT_TRUE(after.trusted);
+  EXPECT_NEAR(after.ns, 1024 * 1000.0, 1024 * 100.0);
+  gwt::Call larger(100, 16);
+  larger.with(&x[0], 1);
+  EXPECT_EQ(jit::estimate(**k.plan({100, 1, 1}, {16, 1, 1}, 0, 0), larger.launch).trusted, known);
+}
