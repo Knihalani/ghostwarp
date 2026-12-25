@@ -33,6 +33,9 @@ struct FatImage { uint16_t kind; uint32_t arch; std::string data; };
 
 std::string pack_fat_binary(const std::vector<FatImage>& images);
 
+// The PTX of a container: all entries for the newest architecture in it. More than one means that they are to be linked (cuLinkComplete makes such files).
+std::vector<std::string> extract_all_ptx(const void* fatbin);
+
 // Decompresses an LZ4 block into exactly `bytes` bytes. False if the data are damaged.
 bool lz4_decompress(const char* in, size_t in_bytes, char* out, size_t bytes);
 

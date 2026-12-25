@@ -15,6 +15,7 @@
 #include <string>
 #include <unordered_map>
 
+#include "cuda/memory_kinds.h"
 #include "cuda/registry.h"
 #include "cuda/shim.h"
 #include "ghostwarp/fastpath.h"
@@ -66,43 +67,9 @@ gwStream stream_of(cudaStream_t s) { return reinterpret_cast<uintptr_t>(s) <= 2 
 gwEvent event_of(cudaEvent_t e) { return reinterpret_cast<gwEvent>(e); }
 gwDim3 dim_of(dim3 d) { return {d.x, d.y, d.z}; }
 
-// ---- what kind of memory a pointer is ------------------------------------------------------------------------------------------------------------
+// ---- directions of copies -----------------------------------------------------------------------------------------------------------------------------
 
-enum class Memory { Pageable, Pinned, Device, Managed };
-
-// Allocations that are not plain device memory, by base address.
-struct SpecialMemory {
-  struct Block { Memory kind; unsigned flags; };
-  std::mutex mutex;
-  std::unordered_map<const void*, Block> blocks;
-  std::atomic<size_t> count{0};  // lets cudaMalloc/cudaFree-only programs avoid the lock
-
-  void add(const void* p, Memory kind, unsigned flags) {
-    std::lock_guard lock(mutex);
-    blocks[p] = {kind, flags};
-    count.store(blocks.size(), std::memory_order_relaxed);
-  }
-  void remove(const void* p) {
-    if (!count.load(std::memory_order_relaxed)) return;
-    std::lock_guard lock(mutex);
-    blocks.erase(p);
-    count.store(blocks.size(), std::memory_order_relaxed);
-  }
-  Block of(const void* p) {
-    void* base;
-    size_t bytes;
-    if (gwMemGetRange(p, &base, &bytes) != GW_OK) return {Memory::Pageable, 0};
-    if (count.load(std::memory_order_relaxed)) {
-      std::lock_guard lock(mutex);
-      if (const auto it = blocks.find(base); it != blocks.end()) return it->second;
-    }
-    return {Memory::Device, 0};
-  }
-};
-SpecialMemory& special() {
-  static SpecialMemory* const s = new SpecialMemory;  // never destroyed: used from atexit handlers
-  return *s;
-}
+MemoryKinds& special() { return MemoryKinds::get(); }
 
 bool on_device(Memory m) { return m == Memory::Device || m == Memory::Managed; }
 
@@ -530,7 +497,7 @@ cudaError_t cudaHostGetDevicePointer(void** device, void* host, unsigned flags) 
   return cudaSuccess;
 }
 cudaError_t cudaHostGetFlags(unsigned* flags, void* host) {
-  const SpecialMemory::Block b = special().of(host);
+  const MemoryKinds::Block b = special().of(host);
   if (!flags || b.kind != Memory::Pinned) return done(GW_ERROR_INVALID_VALUE);
   *flags = b.flags;
   return cudaSuccess;

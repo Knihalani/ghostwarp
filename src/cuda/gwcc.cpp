@@ -113,7 +113,9 @@ int fatbinary(const Args& args) {
 struct Options {
   std::map<string, string> value;  // by the short names of the tables below
   std::set<string> flags;
-  Args arch, sources, rest, host;
+  Args arch, sources, host;
+  Args compile;  // for clang when it compiles: -I, -D, dependency files, ...
+  Args rest;     // unknown options, objects and libraries
   string optimise = "-O3", standard = "c++17";
 
   bool has(const char* f) const { return flags.count(f) != 0; }
@@ -131,6 +133,9 @@ const std::map<string, string> kValueOptions = {
     {"-ftz", "ftz"}, {"--ftz", "ftz"}, {"-fmad", "fmad"}, {"--fmad", "fmad"}, {"-rdc", "rdc"}, {"--relocatable-device-code", "rdc"},
     {"-cudart", "cudart"}, {"--cuda-runtime", "cudart"}, {"-Xcompiler", "host"}, {"--compiler-options", "host"}, {"-Xlinker", "linker"},
     {"--linker-options", "linker"}, {"-optf", "file"}, {"--options-file", "file"},
+    {"-I", "-I"}, {"--include-path", "-I"}, {"-D", "-D"}, {"--define-macro", "-D"}, {"-U", "-U"}, {"--undefine-macro", "-U"}, {"-L", "-L"},
+    {"--library-path", "-L"}, {"-l", "-l"}, {"--library", "-l"}, {"-isystem", "-isystem"}, {"--system-include", "-isystem"}, {"-include", "-include"},
+    {"--pre-include", "-include"}, {"-MF", "-MF"}, {"-MT", "-MT"}, {"-MQ", "-MQ"},
     {"-m", "ignored"}, {"--machine", "ignored"}, {"-t", "ignored"}, {"--threads", "ignored"}, {"-split-compile", "ignored"}, {"--split-compile", "ignored"},
     {"-maxrregcount", "ignored"}, {"--maxrregcount", "ignored"}, {"-diag-suppress", "ignored"}, {"--diag-suppress", "ignored"},
     {"--diag_suppress", "ignored"}, {"-Xptxas", "ignored"}, {"--ptxas-options", "ignored"}, {"-Xnvlink", "ignored"}, {"--nvlink-options", "ignored"},
@@ -149,7 +154,8 @@ const std::map<string, string> kFlagOptions = {
     {"-expt-relaxed-constexpr", "ignored"}, {"--expt-relaxed-constexpr", "ignored"}, {"-lineinfo", "ignored"}, {"--generate-line-info", "ignored"},
     {"-forward-unknown-to-host-compiler", "ignored"}, {"--forward-unknown-to-host-compiler", "ignored"}, {"-allow-unsupported-compiler", "ignored"},
     {"--allow-unsupported-compiler", "ignored"}, {"-dlto", "ignored"}, {"-no-align-double", "ignored"}, {"-Wno-deprecated-gpu-targets", "ignored"},
-    {"-Wreorder", "ignored"}, {"-Wext-lambda-captures-this", "ignored"}, {"-restrict", "ignored"}, {"--restrict", "ignored"}};
+    {"-Wreorder", "ignored"}, {"-Wext-lambda-captures-this", "ignored"}, {"-restrict", "ignored"}, {"--restrict", "ignored"},
+    {"-default-device", "ignored"}, {"--default-device", "ignored"}};
 
 Args split(const string& text, char separator) {
   Args out;
@@ -172,6 +178,9 @@ void set_value(Options& o, const string& name, const string& v) {
   else if (name == "host") append(o.host, split(v, ','));
   else if (name == "linker") o.rest.push_back("-Wl," + v);
   else if (name == "std") o.standard = v;
+  else if (name == "-I" || name == "-D" || name == "-U") o.compile.push_back(name + v);
+  else if (name == "-L" || name == "-l") o.rest.push_back(name + v);
+  else if (name.starts_with("-")) append(o.compile, {name, v});
   else if (name != "ignored") o.value[name] = v;
 }
 
@@ -179,6 +188,10 @@ Options parse(Args args) {
   Options o;
   for (size_t i = 0; i < args.size(); i++) {
     const string a = args[i];
+    if (starts_with_any(a, {"-I", "-D", "-U", "-M"}) && a.size() > 2 && !kValueOptions.count(a) && !kFlagOptions.count(a)) {
+      o.compile.push_back(a);  // -Idir, -DNAME=value, -MD
+      continue;
+    }
     const size_t eq = a.find('=');
     const string key = a.substr(0, eq);
     const auto valued = kValueOptions.find(key);
@@ -281,6 +294,7 @@ struct Driver {
     append(a, o.host);
     if (o.has("shared")) a.push_back("-fPIC");
     a.push_back(mode);
+    append(a, o.compile);
     for (const string& r : o.rest) {
       if (!starts_with_any(r, {"-l", "-L", "-Wl,"}) && !is_object(r)) a.push_back(r);
     }
@@ -367,7 +381,7 @@ struct Driver {
     append(a, o.host);
     append(a, objects);
     for (const string& r : o.rest) {
-      if (!starts_with_any(r, {"-I", "-D", "-U"})) a.push_back(r);
+      a.push_back(r);
       if (is_object(r) && !r.ends_with(".so")) objects.push_back(r);
     }
     if (const string source = o.has("dryrun") ? string() : registration_source(objects); !source.empty()) a.push_back(source);

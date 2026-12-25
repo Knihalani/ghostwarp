@@ -10,7 +10,7 @@ set(GW_TOOLKIT_SOURCE ${PROJECT_SOURCE_DIR}/toolkit)
 function(gw_cuda_library target)
   add_library(${target} SHARED ${ARGN})
   target_include_directories(${target} SYSTEM PRIVATE ${GW_TOOLKIT_SOURCE}/include)
-  target_link_libraries(${target} PRIVATE gw_cuda_registry)
+  target_link_libraries(${target} PRIVATE gw_cuda_registry ${CMAKE_DL_LIBS})
   set_target_properties(${target} PROPERTIES INSTALL_RPATH "$ORIGIN")
 endfunction()
 
@@ -48,7 +48,12 @@ add_custom_command(OUTPUT ${GW_TOOLKIT}/.links
 add_custom_target(toolkit ALL DEPENDS ${GW_TOOLKIT}/.links ${GW_TOOLKIT}/nvvm/libdevice/libdevice.10.bc)
 add_dependencies(toolkit gwcc cudart cuda_driver nvrtc)
 
-gw_test(cuda SOURCES tests/contract_test.cpp LIBS gw_cuda_registry)
+gw_test(cuda SOURCES tests/contract_test.cpp tests/fatbin_test.cpp LIBS gw_cuda_registry)
 if(GW_BUILD_TESTS)
+  gw_test(cuda_driver MODULE cuda SOURCES tests/driver_test.cpp LIBS cuda_driver nvrtc ${CMAKE_DL_LIBS})
+  target_include_directories(test_cuda_driver SYSTEM PRIVATE ${GW_TOOLKIT_SOURCE}/include)
+  add_dependencies(test_cuda_driver toolkit)  # NVRTC runs gwcc
+  add_test(NAME cuda.gwcc COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/gwcc_test.sh ${GW_TOOLKIT}/bin/gwcc)
+  set_tests_properties(cuda.gwcc PROPERTIES LABELS cuda.gwcc TIMEOUT 120 ENVIRONMENT "GW_CACHE=off;GW_CLANG=${GW_CLANGXX}")
   add_subdirectory(${GW_TOOLKIT_SOURCE}/examples ${CMAKE_BINARY_DIR}/examples)
 endif()

@@ -59,33 +59,42 @@ bool lz4_decompress(const char* in, size_t in_bytes, char* out, size_t bytes) {
   return at == bytes;
 }
 
-std::string extract_ptx(const void* fatbin) {
+std::vector<std::string> extract_all_ptx(const void* fatbin) {
   const auto* const header = static_cast<const FatHeader*>(fatbin);
   if (!header || header->magic != kContainerMagic) return {};
   const char* at = static_cast<const char*>(fatbin) + header->header_bytes;
   const char* const end = at + header->body_bytes;
-  std::string best;
+  std::vector<std::string> best;
   uint32_t best_arch = 0;
   while (at + sizeof(EntryHeader) <= end) {
     const auto* const e = reinterpret_cast<const EntryHeader*>(at);
-    if (e->header_bytes < sizeof(EntryHeader) || e->padded_bytes > size_t(end - at) || e->header_bytes > size_t(end - at) - e->padded_bytes) break;
+    const size_t left = size_t(end - at);
+    if (e->header_bytes < sizeof(EntryHeader) || e->header_bytes > left || e->padded_bytes > left - e->header_bytes) break;
     const char* const payload = at + e->header_bytes;
     at = payload + e->padded_bytes;
-    if (e->kind != kEntryPtx || (!best.empty() && e->arch <= best_arch)) continue;
+    if (e->kind != kEntryPtx || e->arch < best_arch) continue;
     std::string text;
     if (e->flags & kFlagLz4) {
+      if (e->compressed_bytes > e->padded_bytes) continue;
       text.resize(e->uncompressed_bytes);
       if (!lz4_decompress(payload, e->compressed_bytes, text.data(), text.size())) continue;
     } else if (e->flags & kFlagZstd) {
-      continue;
+      continue;  // not supported: the caller sees a file without PTX
     } else {
-      text.assign(payload, strnlen(payload, e->padded_bytes));
+      text.assign(payload, e->padded_bytes);
     }
-    while (!text.empty() && text.back() == '\0') text.pop_back();
-    best = std::move(text);
+    text.resize(strnlen(text.data(), text.size()));
+    if (text.empty()) continue;
+    if (e->arch > best_arch) best.clear();
     best_arch = e->arch;
+    best.push_back(std::move(text));
   }
   return best;
+}
+
+std::string extract_ptx(const void* fatbin) {
+  std::vector<std::string> all = extract_all_ptx(fatbin);
+  return all.empty() ? std::string() : std::move(all.front());
 }
 
 }  // namespace gw::cuda
