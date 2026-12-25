@@ -134,10 +134,10 @@ Poly poly_of(E e) {
   if (e->k == Kind::Int) return e->p;
   if (is_float(e->ty)) throw Refusal("a float where an integer is expected");
   if (const auto it = ctx->atoms.find(e); it != ctx->atoms.end()) return symbol(it->second);
-  std::vector<E> path;  // the bounds of a symbol must hold everywhere, not only on this path
-  std::swap(path, ctx->path);
-  const Bounds b = atom_bounds(e);
-  std::swap(path, ctx->path);
+  const Bounds b = [&] {
+    const Unconditional everywhere;  // like the symbol itself
+    return atom_bounds(e);
+  }();
   const int s = new_symbol(SymbolKind::Atom, "", b.lo, b.hi);
   ctx->symbols[size_t(s)].name = "a" + std::to_string(s);
   ctx->symbols[size_t(s)].e = e;
@@ -352,8 +352,21 @@ static const char* op_name(Op op) {
   static_assert(std::size(names) == size_t(Op::IRemU) + 1);
   return names[int(op)];
 }
+// Printing stops after more nodes than anybody reads. Counted from the outermost call.
+struct Printing {
+  Printing() { if (!ctx->printing++) ctx->printed = 0; }
+  ~Printing() { ctx->printing--; }
+  static bool enough() { return ++ctx->printed > 1000; }
+};
+static std::string symbol_name(const Symbol& S) {
+  if (S.k == SymbolKind::Atom) return to_string(S.e);
+  if (S.k != SymbolKind::Quotient) return S.name;
+  return "((" + to_string(S.P) + ")/" + std::to_string(S.d) + ")";  // not stored: names of quotients of quotients would double in length with every level
+}
 std::string to_string(const Poly& p) {
+  const Printing scope;
   if (p.is_zero()) return "0";
+  if (Printing::enough()) return "..";
   std::string s;
   for (size_t j = p.terms.size(); j-- > 0;) {
     const auto& x = p.terms[j];
@@ -361,8 +374,7 @@ std::string to_string(const Poly& p) {
     if (!x.first || (x.second != 1 && x.second != -1)) s += std::to_string(x.second) + (x.first ? "*" : "");
     else if (x.second == -1) s += "-";
     for (int i = 0; i < 4 && factor(x.first, i); i++) {
-      const Symbol& S = symbol_info(factor(x.first, i));
-      s += (i ? "*" : "") + (S.k == SymbolKind::Atom ? to_string(S.e) : S.name);
+      s += (i ? "*" : "") + symbol_name(symbol_info(factor(x.first, i)));
     }
   }
   return s;
@@ -383,11 +395,8 @@ static std::string list(const std::vector<E>& v, const char* separator) {
   return s + ")";
 }
 std::string to_string(E e) {
-  struct Level {
-    Level() { if (!ctx->printing++) ctx->printed = 0; }
-    ~Level() { ctx->printing--; }
-  } level;
-  if (++ctx->printed > 1000) return "..";         // more than anybody reads
+  const Printing scope;
+  if (Printing::enough()) return "..";
   switch (e->k) {
     case Kind::Int: return to_string(e->p);
     case Kind::FloatConst: {

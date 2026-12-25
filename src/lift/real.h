@@ -2,6 +2,7 @@
 #pragma once
 #include <map>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "lift/expression.h"
@@ -32,6 +33,9 @@ class Real {
 
  private:
   std::map<std::string, int> known_;
+  std::unordered_map<E, RealPoly> done_;  // expressions share their parts: each is expanded once
+  size_t kept_ = 0;                       // terms in done_
+  RealPoly expand(E e);
   RealPoly atom_of(Kind k, E e, const RealPoly& arg, int exponent);
 };
 

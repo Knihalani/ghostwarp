@@ -131,6 +131,7 @@ struct Race {
   Dim3 last_grid{0, 0, 0};
   uint32_t same_grid = 0;
   uint32_t observed = 0;             // launches seen by observe()
+  uint32_t served = 0;               // launches that a special variant ran; observe() does not see them
   uint32_t unsettled = 0;            // launches since the last forced decision
   std::atomic<uint64_t> run_ns{0};
   uint32_t requested = 0;            // special variants asked for

@@ -131,14 +131,19 @@ static Bounds product(const Bounds& a, const Bounds& b) {
   return {*std::min_element(c, c + 4), *std::max_element(c, c + 4)};
 }
 
-static Bounds termwise(const Poly& p);
+// Bounds of quotients under the current path, for the duration of one question. Dividends share quotients like expressions share nodes: without this, the time
+// doubled with every level of x = (x >> 1) + (x >> 2).
+using QuotientBounds = std::unordered_map<int, Bounds>;
+static Bounds termwise(const Poly& p, QuotientBounds& known);
 // Bounds of one symbol, using the conditions of the path that speak about it alone.
-static Bounds symbol_bounds(int s) {
+static Bounds symbol_bounds(int s, QuotientBounds& known) {
   const Symbol& S = symbol_info(s);
   Bounds b{S.lo, S.hi};
   if (ctx->path.empty()) return b;
   if (S.k == SymbolKind::Quotient) {
-    const Bounds q = floor_quotient(termwise(S.P), S.d);
+    if (const auto it = known.find(s); it != known.end()) return it->second;
+    count_visit();
+    const Bounds q = floor_quotient(termwise(S.P, known), S.d);
     b.lo = std::max(b.lo, q.lo), b.hi = std::min(b.hi, q.hi);
   }
   for (E g : ctx->path) {
@@ -148,14 +153,15 @@ static Bounds symbol_bounds(int s) {
     if (a > 0) b.lo = std::max(b.lo, -floor_quotient(c, a));
     if (a < 0) b.hi = std::min(b.hi, floor_quotient(c, -Int128(a)));
   }
+  if (S.k == SymbolKind::Quotient) known.emplace(s, b);
   return b;
 }
 // Interval arithmetic, term by term.
-static Bounds termwise(const Poly& p) {
+static Bounds termwise(const Poly& p, QuotientBounds& known) {
   Bounds r{0, 0};
   for (const auto& x : p.terms) {
     Bounds m{x.second, x.second};
-    for (int i = 0; i < 4 && factor(x.first, i); i++) m = product(m, symbol_bounds(factor(x.first, i)));
+    for (int i = 0; i < 4 && factor(x.first, i); i++) m = product(m, symbol_bounds(factor(x.first, i), known));
     r.lo = is_infinite(r.lo) || m.lo <= -kInfinite ? -kInfinite : clamp_infinite(r.lo + m.lo);
     r.hi = is_infinite(r.hi) || m.hi >= kInfinite ? kInfinite : clamp_infinite(r.hi + m.hi);
   }
@@ -165,8 +171,15 @@ static Bounds termwise(const Poly& p) {
 // Interval arithmetic forgets that two occurrences of a symbol have the same value. So also look at what is left of p when a symbol is eliminated: with a
 // condition of the path that is parallel to p, with the definition of a quotient, or with the trip count of a counter. Each gives bounds of its own; all hold.
 Bounds range(const Poly& p, int depth) {
-  Bounds r = termwise(p);
+  QuotientBounds known;
+  Bounds r = termwise(p, known);
   if (depth > 5 || p.is_constant()) return r;
+  // n quotients can be eliminated in n! orders. An average of 25 pixels, each of them with its low bits cut off, would never end. What is known without any
+  // elimination is true as well, so a question that takes too long gets that answer.
+  constexpr int kMostSteps = 1000;
+  if (!depth) ctx->range_steps = 0;
+  if (++ctx->range_steps > kMostSteps) return r;
+  count_visit(10 + int64_t(p.terms.size()));  // about the time of so many nodes
   const auto tighten = [&r](const Exact& exact, Int128 lo, Int128 hi) {
     if (exact.wrapped()) return;  // the rewritten polynomial is no longer the same integer
     r.lo = std::max(r.lo, lo);
@@ -312,11 +325,11 @@ Poly floor_div(const Poly& p, int64_t c) {
     const Symbol& S = ctx->symbols[i];
     if (S.k == SymbolKind::Quotient && S.d == c && S.P == rest) return quotient + symbol(int(i));
   }
-  std::vector<E> path;  // the bounds of a symbol must hold everywhere, not only on this path
-  std::swap(path, ctx->path);
-  const Bounds b = floor_quotient(range(rest), c);
-  std::swap(path, ctx->path);
-  const int s = new_symbol(SymbolKind::Quotient, "((" + to_string(rest) + ")/" + std::to_string(c) + ")", b.lo, b.hi);
+  const Bounds b = [&] {
+    const Unconditional everywhere;  // like the symbol itself
+    return floor_quotient(range(rest), c);
+  }();
+  const int s = new_symbol(SymbolKind::Quotient, "", b.lo, b.hi);
   ctx->symbols[size_t(s)].P = rest;
   ctx->symbols[size_t(s)].d = c;
   return quotient + symbol(s);

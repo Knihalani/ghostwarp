@@ -156,6 +156,7 @@ struct Context {
   int64_t wraps = 0;            // coefficients that did not fit 64 bits, see Exact
   int64_t work = 0;             // nodes requested so far: the time limit of a lift
   int64_t visits = 0;           // see count_visit()
+  int range_steps = 0;          // calls that the current question to range() has led to
   int printing = 0, printed = 0;  // to_string(E): depth, and nodes so far
 };
 extern thread_local Context* ctx;
@@ -195,13 +196,27 @@ class Assume {
   size_t before_ = ctx->path.size();
 };
 
+// Takes all conditions away for a scope: for facts that must hold everywhere, not only on this path. They come back however the scope ends. A refusal that left
+// without them would let the destructor of an Assume fill the path with null pointers.
+class Unconditional {
+ public:
+  Unconditional() { std::swap(path_, ctx->path); }
+  ~Unconditional() { std::swap(path_, ctx->path); }
+  Unconditional(const Unconditional&) = delete;
+  Unconditional& operator=(const Unconditional&) = delete;
+
+ private:
+  std::vector<E> path_;
+};
+
 int new_symbol(SymbolKind k, const std::string& name, Int128 lo = -kInfinite, Int128 hi = kInfinite);
 int new_counter(const Poly& T);
 inline const Symbol& symbol_info(int s) { return ctx->symbols[size_t(s)]; }
 // Expressions share their parts, so there can be exponentially more ways to a node than nodes. Everything that walks through them without creating nodes, which
-// are counted by themselves, remembers where it has been or at least counts its steps here. The limit is about a second for a whole lift.
-inline void count_visit() {
-  if (++ctx->visits > 20'000'000) throw Refusal("too complicated");
+// are counted by themselves, remembers where it has been or at least counts its steps here. The limit is a fraction of a second for a whole lift. In the tests,
+// kernels that are replaced need less than 50 000 steps, and the longest analysis, of a checksum, takes 1.5 million.
+inline void count_visit(int64_t cost = 1) {
+  if ((ctx->visits += cost) > 2'000'000) throw Refusal("too complicated");
 }
 
 // Bounds of p over everything the path condition allows.

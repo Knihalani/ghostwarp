@@ -8,9 +8,13 @@
 
 namespace gw::lift {
 
+constexpr int kMaxPower = 1 << 20;
+constexpr size_t kMostKept = 100000;  // terms, of all expressions of a kernel together: some 20 MB
+
 static void add_term(RealPoly& r, const std::map<int, int>& k, long double c) {
   auto it = r.terms.emplace(k, 0.0L).first;
   it->second += c;
+  if (!std::isfinite(it->second)) refuse("coefficient too large");
   if (it->second == 0) r.terms.erase(it);
 }
 RealPoly Real::multiply(const RealPoly& a, const RealPoly& b) {
@@ -20,7 +24,8 @@ RealPoly Real::multiply(const RealPoly& a, const RealPoly& b) {
     for (const auto& y : b.terms) {
       auto k = x.first;
       for (const auto& z : y.first)
-        if ((k[z.first] += z.second) == 0) k.erase(z.first);
+        if (int& power = k[z.first]; (power += z.second) == 0) k.erase(z.first);
+        else if (std::abs(power) > kMaxPower) refuse("power too large");  // squaring a number 32 times must not wrap around to its power 0
       add_term(r, k, x.second * y.second);
     }
   return r;
@@ -61,6 +66,14 @@ static RealPoly of_integer(const Poly& p) {
   return r;
 }
 RealPoly Real::of(E e) {
+  if (const auto it = done_.find(e); it != done_.end()) return it->second;
+  count_visit();
+  RealPoly r = expand(e);
+  if ((kept_ += r.terms.size()) > kMostKept) refuse("real normal form too large");
+  done_.emplace(e, r);
+  return r;
+}
+RealPoly Real::expand(E e) {
   switch (e->k) {
     case lift::Kind::FloatConst: {
       RealPoly r;

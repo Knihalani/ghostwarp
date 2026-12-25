@@ -114,13 +114,11 @@ static Effect substitute(const Effect& a, Substitution& s) {
   r.val = substitute(a.val, s);
   for (Dim& d : r.loops) d.T = substitute(d.T, s);
   // The guard has to survive as written. Simplified under the conditions of the path it would vanish, because it is one of them.
-  std::vector<E> path;
-  std::swap(path, ctx->path);
+  const Unconditional everywhere;
   Substitution fresh;
   fresh.symbols = s.symbols, fresh.den = s.den, fresh.den_symbol = s.den_symbol;
   r.pred = substitute(a.pred, fresh);
   s.fail |= fresh.fail;
-  std::swap(path, ctx->path);
   return r;
 }
 static Effect replace(const Effect& a, int s, const Poly& by) {

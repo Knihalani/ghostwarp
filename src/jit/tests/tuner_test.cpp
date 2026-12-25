@@ -174,6 +174,58 @@ TEST_F(Tuning, DecisionsSurviveTheProcess) {
   EXPECT_EQ(compiles(), before);
 }
 
+// The special variant of an earlier process serves every launch from the start, so nothing is left to observe. The class once stayed in the state "racing" for
+// ever as soon as a second general variant had arrived, which keeps launches out of batches and the planner from streaming.
+TEST_F(Tuning, ProcessesWithRecordsSettleToo) {
+  gwt::TemporaryDirectory dir;
+  jit::engine().disk = jit::DiskCache(dir.path);
+  jit::Proposal a, b;
+  a.spec.tile.rows = 1, a.cost = 1.0;
+  b.spec.tile.rows = 2, b.cost = 1.1;
+  wfv->proposals = {a, b};
+  auto cost = [](const jit::Variant& v) { return (v.spec.tile.rows == 2 ? 500.0 : 1000.0) * (v.traits.guards.empty() ? 1 : 0.5); };
+  for (const bool late : {false, true, true}) {
+    auto prog = program();
+    jit::Kernel& k = **prog->kernel("scale");
+    if (late) {
+      ASSERT_EQ(launch(k, 7, cost)->traits.guards.size(), 1u);
+      jit::ClassState& c = static_cast<jit::ClassState&>(class_of(k));
+      jit::CompileSpec third = b.spec;
+      third.tile.rows = 3;
+      jit::Kernel::Impl::of(k).build_later(third, jit::Urgency::Background, [&c](const jit::Variant* v) { jit::variant_arrived(c, v, 1.0); });
+      EXPECT_EQ(class_of(k).tuning, 1);
+    }
+    for (int i = 0; i < 100; i++) launch(k, 7, cost);
+    EXPECT_EQ(class_of(k).tuning, 2) << (late ? "with a record" : "without");
+    EXPECT_EQ(class_of(k).best.load()->spec.tile.rows, 2);
+  }
+}
+
+// A record is a start, not a verdict: the launches of this process may be of another kind.
+TEST_F(Tuning, RecordsDoNotEndTheSearch) {
+  gwt::TemporaryDirectory dir;
+  jit::engine().disk = jit::DiskCache(dir.path);
+  jit::Proposal a, b;
+  a.spec.tile.rows = 1, a.cost = 1.0;
+  b.spec.tile.rows = 2, b.cost = 1.1;
+  wfv->proposals = {a, b};
+  auto guards = [](const jit::Variant& v) { return v.traits.guards.empty() ? 1 : 0.8; };
+  auto small = [&](const jit::Variant& v) { return (v.spec.tile.rows == 2 ? 150.0 : 100.0) * guards(v); };
+  auto large = [&](const jit::Variant& v) { return (v.spec.tile.rows == 2 ? 1000.0 : 3000.0) * guards(v); };
+  {
+    auto prog = program();
+    jit::Kernel& k = **prog->kernel("scale");
+    for (int i = 0; i < 300; i++) launch(k, 7, small);
+    ASSERT_EQ(class_of(k).best.load()->spec.tile.rows, 1);
+  }
+  auto prog = program();
+  jit::Kernel& k = **prog->kernel("scale");
+  for (int i = 0; i < 10; i++) EXPECT_EQ(launch(k, 7, small)->spec.tile.rows, 1);
+  for (int i = 0; i < 1000; i++) launch(k, 7, large);
+  EXPECT_EQ(launch(k, 7, large)->spec.tile.rows, 2);
+  EXPECT_EQ(class_of(k).tuning, 2);
+}
+
 TEST_F(Tuning, CostsAreLearnedPerGridWhenTheSummaryDoesNotKnow) {
   auto prog = program();
   jit::Kernel& k = **prog->kernel("scale");

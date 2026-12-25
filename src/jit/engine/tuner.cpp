@@ -318,9 +318,14 @@ void update_settled(ClassState& c) {
   Race& r = c.race_state;
   const bool busy = arms_left(r) > 1 || r.trial.load(std::memory_order_acquire) || r.pending.load(std::memory_order_acquire) || r.respecialise.load(std::memory_order_relaxed);
   if (busy) return c.tuning.store(1, std::memory_order_release);
-  if (r.observed >= kPatience || r.requested) {
+  // If a special variant of an earlier process serves all launches, nothing is ever observed or requested. Then the class has settled once its alternatives have
+  // been raced. Not before: they may be better for the launches of this process, and report() asks for them only while the class has not settled.
+  const bool raced = r.alternatives_requested || c.proposals.size() < 2;
+  if (r.observed >= kPatience || r.requested || (r.served >= kSameLaunches && raced)) {
     c.tuning.store(2, std::memory_order_release);
     save_winner(c);
+  } else {
+    c.tuning.store(0, std::memory_order_release);  // no race is open: 1 would keep launches out of batches
   }
 }
 
@@ -448,6 +453,7 @@ Expected<Choice> Tuner::choose(LaunchPlan& p, const GwLaunch& launch, const anal
   }
   // Launches that are too short to be measured, or have nothing special about them, must come to an end as well.
   if (std::unique_lock lock(r.m, std::try_to_lock); lock && !settled) {
+    r.served += special;
     if (++r.unsettled >= 4 * kPatience) {
       r.unsettled = 0;
       r.respecialise.store(false, std::memory_order_relaxed);  // no successor came. The race may ask for another one

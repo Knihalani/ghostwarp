@@ -24,14 +24,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 SOURCES = os.path.join(HERE, "headline")
 
-# Two settings that a user can make. By default a kernel may run on any back end, and a short launch that finds the machine idle starts at once, without any
-# planner pass. GW_BACKEND=wfv allows vector code only, GW_PROFILE=1 sends every launch through the planner.
-SETTINGS = "GW_BACKEND=wfv;GW_PROFILE=1"
-
 
 def engine(argument="", contract=""):
-    """The engine as it comes, with SETTINGS, and with SETTINGS and a relaxed contract."""
-    names = ["gw", "gw@" + SETTINGS] + (["gw@" + SETTINGS + ";GW_CONTRACT=" + contract] if contract else [])
+    """The engine as it comes, and with a relaxed contract."""
+    names = ["gw"] + (["gw@GW_CONTRACT=" + contract] if contract else [])
     return [n + (" " + argument if argument else "") for n in names]
 
 
@@ -40,7 +36,7 @@ SUITE = [
     ("launch", 1, ["gw empty", "gw small", "pocl basic empty", "pocl pthread empty", "pocl basic small", "pocl pthread small", "omp empty region"]),
     ("launch", 1000, ["gw empty", "gw small", "pocl basic empty", "pocl pthread empty", "pocl basic small", "pocl pthread small"]),
     ("matmul", 512, [*engine(contract="all"), *engine("tiled"), "omp", "OpenBLAS", "oneDNN", "pocl pthread"]),
-    ("matmul", 1024, ["gw@" + SETTINGS, "gw@" + SETTINGS + ";GW_CONTRACT=all", *engine("tiled"), "omp", "OpenBLAS", "oneDNN", "pocl pthread"]),
+    ("matmul", 1024, [*engine(contract="all"), *engine("tiled"), "omp", "OpenBLAS", "oneDNN", "pocl pthread"]),
     ("jacobi", 4096, [*engine(), "omp", "omp streaming", "omp time-tiled", "pocl pthread"]),
     ("dft", 8192, [*engine(contract="spectral"), "omp", "omp table", "FFTW", "pocl pthread"]),
     ("nbody", 16384, [*engine(contract="all"), "omp", "pocl pthread"]),
@@ -52,7 +48,7 @@ SUITE = [
     ("reduction", 1 << 26, [*engine(), "omp", "TBB"]),
 ]
 # Seconds per launch, or nobody's rival: one round. The basic device of pocl has one thread and loses to pthread wherever a launch takes longer than waking threads.
-ONCE = [("matmul", 1024, ["gw", "pocl basic"]), ("jacobi", 4096, ["pocl basic"]), ("dft", 8192, ["pocl basic"]), ("nbody", 16384, ["pocl basic"]),
+ONCE = [("matmul", 1024, ["pocl basic"]), ("jacobi", 4096, ["pocl basic"]), ("dft", 8192, ["pocl basic"]), ("nbody", 16384, ["pocl basic"]),
         ("mandelbrot", 1920, ["pocl basic"]), ("histogram", 1 << 26, ["pocl basic shared"]), ("sort", 1 << 20, ["pocl basic"])]
 
 
