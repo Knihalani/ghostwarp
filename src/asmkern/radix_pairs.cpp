@@ -16,6 +16,7 @@ bool radix_pairs(uint32_t* a_keys, uint32_t* a_vals, uint32_t* b_keys, uint32_t*
   const int digit = std::clamp(int(std::bit_width(n)) - 2, 8, kMaxDigit);   // summing up the counters must stay cheap compared with moving n pairs
   if (bits <= digit) return false;
   const int passes = (bits + digit - 1) / digit, width = (bits + passes - 1) / passes;
+  if (passes > 2 && n > 8192) return false;   // measured in the engine's sort: three passes of 11 bits are 3 to 6% slower than four of 8 bits over two arrays
   const uint32_t low = (1u << width) - 1, valid = bits == 32 ? ~0u : (1u << bits) - 1;
 
   uint32_t next[kMaxPasses][1 << kMaxDigit];
