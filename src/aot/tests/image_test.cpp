@@ -259,6 +259,52 @@ TEST(Image, EmbeddedImageUsedTwice) {
   EXPECT_EQ(first_output(*b), 203);
 }
 
+TEST(Link, StoresEqualCodeOnce) {
+  auto k = canonical_from_ir(kLinksIR, links_info()), other = canonical_from_ir(gwt::kSaxpyIR, gwt::saxpy_info());
+  ASSERT_TRUE(k.ok() && other.ok());
+  jit::CompileSpec spec;
+  spec.isa = Isa::Avx2;
+  spec.entries = jit::kBlocks | jit::kBox;
+  std::vector<ObjectVariant> v;
+  for (const char* prefix : {"a_", "b_", "c_"}) {
+    auto o = compile_variant(*prefix == 'c' ? *other : *k, *make_direct_backend(), spec, prefix);
+    ASSERT_TRUE(o.ok()) << o.error().detail;
+    v.push_back(std::move(*o));
+  }
+  auto link = [&](std::initializer_list<size_t> which) {
+    LinkInput in;
+    in.kernels.push_back({k->info, {}, 1});
+    in.kernels.push_back({other->info, {}, 2});
+    for (size_t i : which) { in.objects.push_back(v[i].object); in.variants.push_back(v[i].input); in.variants.back().kernel = i == 2; }
+    auto image = link_image(in);
+    EXPECT_TRUE(image.ok()) << image.error().detail;
+    return image.ok() ? through_file(*image) : nullptr;
+  };
+  auto one = link({0}), third = link({2}), all = link({0, 1, 2});
+  ASSERT_TRUE(one && third && all);
+  EXPECT_EQ(all->variant(0).entry[kEntryBlocks], all->variant(1).entry[kEntryBlocks]);
+  EXPECT_EQ(all->variant(0).entry[kEntryBox], all->variant(1).entry[kEntryBox]);
+  EXPECT_NE(all->variant(0).entry[kEntryBlocks], all->variant(2).entry[kEntryBlocks]);
+  EXPECT_LT(all->header().code_bytes, one->header().code_bytes + third->header().code_bytes + 64);
+  static int counter = 100;
+  ASSERT_EQ(all->bind({[](void*, std::string_view n) -> void* { return n == "counter" ? &counter : nullptr; }, nullptr}), GW_OK) << error_detail();
+  for (uint32_t i = 0; i < 2; i++) {
+    jit::Variant x;
+    ASSERT_TRUE(all->load(i, &x));
+    int out[24] = {};
+    gwt::Call call(3, 8);
+    call.with(static_cast<int*>(out));
+    x.blocks(&call.launch, nullptr, 0, 3);
+    const int expected[8] = {103, 102, 101, 107, 104, 101, 101, 108};
+    for (int t = 0; t < 24; t++) EXPECT_EQ(out[t], expected[t % 8]) << i << " " << t;
+  }
+  jit::Variant x;
+  ASSERT_TRUE(all->load(2, &x));
+  gwt::Saxpy s(3, 32);
+  x.blocks(&s.launch, nullptr, 0, 3);
+  s.expect_done();
+}
+
 TEST(Object, LinksLikeTheJit) {
   auto k = canonical_from_ir(kLinksIR, links_info());
   ASSERT_TRUE(k.ok());

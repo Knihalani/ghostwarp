@@ -50,6 +50,7 @@ struct Object {
   std::span<const Elf64_Shdr> sections;
   std::span<const Elf64_Sym> symbols;
   std::vector<uint32_t> address;     // image offset of each section, 0 = not in the image
+  const Object* twin = nullptr;      // an earlier object with the same code: this one is not stored
 };
 
 enum class Part { Drop, Constants, Code, Patched };
@@ -65,12 +66,51 @@ Part part_of(const Object& o, const Elf64_Shdr& s) {
   refuse("writable data in section " + std::string(n));
 }
 
+// Do two objects differ in nothing but names? Compilers often make the same code of a kernel for two instruction sets, or for a fixed and for any block shape.
+bool same_code(const Object& a, const Object& b) {
+  struct Flat { std::vector<uint32_t> sections, position; std::vector<const Elf64_Shdr*> relocations; };  // kept sections; section -> index among them
+  auto flat = [](const Object& o) {
+    Flat f;
+    f.position.assign(o.sections.size(), UINT32_MAX);
+    for (uint32_t i = 0; i < o.sections.size(); i++) if (part_of(o, o.sections[i]) != Part::Drop) { f.position[i] = uint32_t(f.sections.size()); f.sections.push_back(i); }
+    for (const Elf64_Shdr& s : o.sections) if (s.sh_type == SHT_RELA && s.sh_info < f.position.size() && f.position[s.sh_info] != UINT32_MAX) f.relocations.push_back(&s);
+    return f;
+  };
+  const Flat x = flat(a), y = flat(b);
+  if (x.sections.size() != y.sections.size() || x.relocations.size() != y.relocations.size()) return false;
+  for (size_t i = 0; i < x.sections.size(); i++) {
+    const Elf64_Shdr &s = a.sections[x.sections[i]], &t = b.sections[y.sections[i]];
+    if (part_of(a, s) != part_of(b, t) || s.sh_type != t.sh_type || s.sh_addralign != t.sh_addralign || s.sh_size != t.sh_size || a.contents(s) != b.contents(t)) return false;
+  }
+  for (size_t i = 0; i < x.relocations.size(); i++) {
+    const Elf64_Shdr &s = *x.relocations[i], &t = *y.relocations[i];
+    if (x.position[s.sh_info] != y.position[t.sh_info] || s.sh_size != t.sh_size) return false;
+    const size_t n = s.sh_size / sizeof(Elf64_Rela);
+    const auto *p = a.at<Elf64_Rela>(s.sh_offset, n), *q = b.at<Elf64_Rela>(t.sh_offset, n);
+    for (size_t j = 0; j < n; j++) {
+      if (p[j].r_offset != q[j].r_offset || p[j].r_addend != q[j].r_addend || ELF64_R_TYPE(p[j].r_info) != ELF64_R_TYPE(q[j].r_info)) return false;
+      if (ELF64_R_SYM(p[j].r_info) >= a.symbols.size() || ELF64_R_SYM(q[j].r_info) >= b.symbols.size()) return false;
+      const Elf64_Sym &u = a.symbols[ELF64_R_SYM(p[j].r_info)], &v = b.symbols[ELF64_R_SYM(q[j].r_info)];
+      const bool inside = u.st_shndx < a.sections.size() && u.st_shndx != SHN_UNDEF && v.st_shndx < b.sections.size() && v.st_shndx != SHN_UNDEF;
+      if (inside ? x.position[u.st_shndx] != y.position[v.st_shndx] || u.st_value != v.st_value || ELF64_ST_BIND(u.st_info) == STB_WEAK || ELF64_ST_BIND(v.st_info) == STB_WEAK
+                 : u.st_shndx != v.st_shndx || a.symbol_name(u) != b.symbol_name(v)) return false;
+    }
+  }
+  return true;
+}
+
 class Linker {
  public:
   explicit Linker(const LinkInput& in) : in_(in) {}
 
   std::string run() {
-    for (std::string_view d : in_.objects) objects_.emplace_back(d);
+    objects_.reserve(in_.objects.size());  // twins point into it
+    for (std::string_view d : in_.objects) {
+      Object o(d);
+      const auto same = std::find_if(objects_.begin(), objects_.end(), [&](const Object& other) { return !other.twin && same_code(other, o); });
+      if (same != objects_.end()) o.twin = &*same;
+      objects_.push_back(std::move(o));
+    }
     header_.magic = kImageMagic;
     header_.version = kImageVersion;
     header_.code_abi = uint16_t(GW_CODE_ABI);
@@ -172,6 +212,7 @@ class Linker {
 
   void place(Part part) {
     for (Object& o : objects_) {
+      if (o.twin) { place_like_twin(o, part); continue; }
       for (size_t i = 0; i < o.sections.size(); i++) {
         const Elf64_Shdr& s = o.sections[i];
         if (part_of(o, s) != part) continue;
@@ -186,6 +227,16 @@ class Linker {
         out_.resize(at + s.sh_size);  // .bss-like constants
         if (out_.size() > 0x7fffffff) refuse("image exceeds 2 GB");
       }
+    }
+  }
+
+  static void place_like_twin(Object& o, Part part) {
+    size_t t = 0;
+    for (size_t i = 0; i < o.sections.size(); i++) {
+      if (part_of(o, o.sections[i]) == Part::Drop) continue;
+      while (part_of(*o.twin, o.twin->sections[t]) == Part::Drop) t++;
+      if (part_of(o, o.sections[i]) == part) o.address[i] = o.twin->address[t];
+      t++;
     }
   }
 
@@ -237,6 +288,7 @@ class Linker {
 
   template <class F> void each_relocation(F f) {
     for (Object& o : objects_) {
+      if (o.twin) continue;
       for (const Elf64_Shdr& r : o.sections) {
         if (r.sh_type != SHT_RELA || r.sh_info >= o.sections.size() || part_of(o, o.sections[r.sh_info]) == Part::Drop) continue;
         const size_t n = r.sh_size / sizeof(Elf64_Rela);

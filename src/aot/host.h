@@ -6,6 +6,7 @@
 //
 // An entry is used only if all of this still matches: CPUID leaves 1 and 7 (without the parts that name the logical CPU), the operating system's XCR0, the affinity
 // mask, GW_THREADS, and the text of /proc/self/cgroup. A CPU quota that changes while the machine runs is noticed after at most ten minutes.
+// GW_CACHE=off turns the file off.
 #pragma once
 #include <string>
 

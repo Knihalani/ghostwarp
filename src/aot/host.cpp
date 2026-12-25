@@ -50,6 +50,7 @@ void path_of(char* out, size_t n) {
   else std::snprintf(out, n, "/dev/shm/ghostwarp.%u.host", unsigned(geteuid()));
 }
 int open_file(int flags) {
+  if (override_path().empty() && config().cache_dir == "off") return -1;  // the user wants no files
   char path[512];
   path_of(path, sizeof path);
   const int fd = open(path, flags | O_CLOEXEC | O_NOFOLLOW, 0600);
