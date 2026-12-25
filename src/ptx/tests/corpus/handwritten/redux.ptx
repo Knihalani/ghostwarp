@@ -1,0 +1,8 @@
+.version 7.0
+.target sm_80
+.address_size 64
+.visible .entry r(.param .u64 a, .param .u64 b) {
+.reg .b32 %r<20>; .reg .b64 %rd<8>;
+mov.u32 %r1, %tid.x; ld.param.u64 %rd1, [a]; ld.param.u64 %rd2, [b]; mul.wide.u32 %rd3, %r1, 4; add.s64 %rd2, %rd2, %rd3; mul.wide.u32 %rd4, %r1, 32; add.s64 %rd1, %rd1, %rd4; ld.global.b32 %r2, [%rd2];
+redux.sync.add.s32 %r3, %r2, 0xffffffff; st.global.b32 [%rd1], %r3; redux.sync.min.s32 %r4, %r2, 0xffffffff; st.global.b32 [%rd1+4], %r4; redux.sync.max.u32 %r5, %r2, 0xffffffff; st.global.b32 [%rd1+8], %r5;
+redux.sync.xor.b32 %r6, %r2, 0xffffffff; st.global.b32 [%rd1+12], %r6; redux.sync.or.b32 %r7, %r2, 0xffffffff; st.global.b32 [%rd1+16], %r7; redux.sync.and.b32 %r8, %r2, 0xffffffff; st.global.b32 [%rd1+20], %r8; ret; }

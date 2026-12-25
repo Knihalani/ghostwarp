@@ -1,0 +1,13 @@
+.version 7.0
+.target sm_80
+.address_size 64
+.visible .entry c(.param .u64 a, .param .u64 b) {
+.reg .pred %p<4>; .reg .b32 %r<30>; .reg .b64 %rd<12>;
+mov.u32 %r1, %tid.x; ld.param.u64 %rd1, [a]; ld.param.u64 %rd2, [b]; mul.wide.u32 %rd3, %r1, 16; add.s64 %rd2, %rd2, %rd3; mul.wide.u32 %rd4, %r1, 48; add.s64 %rd1, %rd1, %rd4;
+ld.global.v4.u32 {%r2, %r3, %r4, %r5}, [%rd2];
+// 64-bit sub and add through the carry chain, compared with native 64-bit ops
+sub.cc.u32 %r6, %r2, %r4; subc.u32 %r7, %r3, %r5; add.cc.u32 %r8, %r2, %r4; addc.u32 %r9, %r3, %r5; st.global.v4.u32 [%rd1], {%r6, %r7, %r8, %r9};
+mov.b64 %rd5, {%r2, %r3}; mov.b64 %rd6, {%r4, %r5}; sub.s64 %rd7, %rd5, %rd6; add.s64 %rd8, %rd5, %rd6; st.global.u64 [%rd1+16], %rd7; st.global.u64 [%rd1+24], %rd8;
+sub.cc.u32 %r10, %r2, %r4; addc.u32 %r11, 0, 0; setp.lt.u32 %p1, %r2, %r4; selp.u32 %r12, 1, 0, %p1; st.global.u32 [%rd1+32], %r11; st.global.u32 [%rd1+36], %r12;   // borrow flag == (a < b)
+sub.cc.u32 %r13, %r2, %r4; subc.cc.u32 %r14, %r3, %r5; addc.u32 %r15, 0, 0; setp.lt.u64 %p2, %rd5, %rd6; selp.u32 %r16, 1, 0, %p2; st.global.u32 [%rd1+40], %r15; st.global.u32 [%rd1+44], %r16;
+ret; }
