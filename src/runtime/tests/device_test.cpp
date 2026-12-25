@@ -164,6 +164,27 @@ TEST(Device, DeferredWorkStartsWithoutAnotherCall) {
   }
 }
 
+// A program that waited for each launch so far, and now runs a loop without any sync: its launches belong together, although no sync has said so yet.
+TEST(Device, ALongWindowIsNoticedBeforeItEnds) {
+  if (rt::num_slots() < 2) GTEST_SKIP() << "nothing is deferred with one slot";
+  gwt::WithExecutor with;
+  with.control.company = with.control.more = true;
+  Mix k(4);
+  DeviceArray a(64), b(64);
+  uint64_t largest = 0;
+  for (int attempt = 0; attempt < 50 && largest < 10; attempt++) {  // under load the 2 ms may pass between two launches
+    for (int i = 0; i < 40; i++) {
+      k.launch(a.p, b.p, 1);
+      EXPECT_EQ(device().sync(0), GW_OK);
+    }
+    with.control.largest_window = 0;
+    for (uint32_t i = 0; i < 20; i++) k.launch(a.p, b.p, i);
+    EXPECT_EQ(device().sync(0), GW_OK);
+    largest = with.control.largest_window;
+  }
+  EXPECT_GE(largest, 10u);
+}
+
 TEST(Device, ASyncPerLaunchEndsDeferral) {
   gwt::WithExecutor with;
   with.control.company = true;

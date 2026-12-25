@@ -42,7 +42,7 @@ def spin_lock(r):
         ["u32 done = 0;", "while (!done) {", "  if (ATOMIC_CAS(lock, 0u, 1u) == 0u) {", "    done = 1;", "  }", "}"]])
     release = r.choice(["ATOMIC_EXCHANGE(lock, 0u);", "VOLATILE_STORE(lock, 0u);"])
     turns = r.choice([1, 1, 3])
-    body = [f"for (u32 turn = 0; turn < {turns}u; turn++) {{", f"  u32 which = {r.choice(['gid', 'in[gid]', 'turn + gid'])} % {locks}u;", "  u32* lock = locks + which;",
+    body = [f"for (u32 turn = 0; turn < {turns}u; turn++) {{", f"  u32 which = ({r.choice(['gid', 'in[gid]', 'turn + gid'])}) % {locks}u;", "  u32* lock = locks + which;",
             *("  " + x for x in acquire), "  FENCE();",
             "  u32* s = sums + which * 4u;", "  u32 v = VOLATILE_LOAD(s);", f"  VOLATILE_STORE(s, v + in[gid]);", "  VOLATILE_STORE(s + 1, VOLATILE_LOAD(s + 1) + 1u);",
             f"  if ({r.choice(['in[gid] & 1u', 'v & 4u', 'true'])}) VOLATILE_STORE(s + 2, VOLATILE_LOAD(s + 2) {r.choice(['+ 0u', '^ 0u'])});",

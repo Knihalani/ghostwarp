@@ -1,8 +1,8 @@
 // tuner.cpp - which variant runs. See Tuner in engine.h and Race in impl.h.
 //
 // Life of a class. Its first launch gets the code that is ready soonest. Better code arrives from the compile threads and races against it: chunks of live launches
-// go to the racing variants in turn, and the one with the least time per thread stays. When the class has used enough time, more alternatives are
-// compiled. Meanwhile observe() watches what stays the same from launch to launch and asks for a variant that relies on it; such a special variant is tried
+// go to the racing variants at random, and the one with the least time per thread stays, as soon as chance cannot explain the difference. When the class has used
+// enough time, more alternatives are compiled. Meanwhile observe() watches what stays the same from launch to launch and asks for a variant that relies on it; such a special variant is tried
 // against the best general one before it is used for good. When nothing is left to learn the class is settled, and choose() is one load.
 #include <algorithm>
 #include <cmath>
@@ -17,8 +17,11 @@ namespace {
 
 constexpr uint32_t kMinChunks = 8;           // per arm, before a decision
 constexpr uint64_t kMinNs = 200'000;
-constexpr uint32_t kHopelessChunks = 3;      // an arm this much slower leaves early
+constexpr uint32_t kHopelessChunks = 6;      // an arm this much slower leaves early
 constexpr double kHopeless = 1.5;
+constexpr double kSigmas = 3;                // a difference counts if it is this much larger than what the spread of the chunks can explain
+constexpr double kSame = 0.05;               // variants that are certainly this close need no more measurements
+constexpr uint32_t kDecisiveChunks = 64;     // per arm: decide anyway
 constexpr uint32_t kSameLaunches = 8;        // equal in so many launches in a row, or
 constexpr uint64_t kSameNs = 20'000'000;     // in two launches after so much run time: worth a special variant
 constexpr uint32_t kPatience = 64;           // launches after which observation without result ends
@@ -32,9 +35,31 @@ bool tuning_allowed() { return config().tune && config().variant < 0; }
 void add(Arm& a, uint64_t threads, uint64_t ns) {
   a.threads.fetch_add(threads, std::memory_order_relaxed);
   a.ns.fetch_add(ns, std::memory_order_relaxed);
+  const double rate = double(ns) / double(threads);
+  a.sum.fetch_add(rate, std::memory_order_relaxed);
+  a.squares.fetch_add(rate * rate, std::memory_order_relaxed);
   a.chunks.fetch_add(1, std::memory_order_relaxed);
 }
 bool measured(const Arm& a) { return a.chunks.load(std::memory_order_relaxed) >= kMinChunks && a.ns.load(std::memory_order_relaxed) >= kMinNs; }
+
+// Chunks of one launch can differ far more than variants do: in a picture of the Mandelbrot set one row takes a hundred times as long as another. So a mean over a
+// few chunks says nothing by itself. This is the uncertainty of the difference between two of them.
+double doubt(const Arm& a, const Arm& b) {
+  auto variance_of_mean = [](const Arm& x) {
+    const double n = x.chunks.load(std::memory_order_relaxed);
+    if (n < 2) return double(INFINITY);
+    const double mean = x.sum.load(std::memory_order_relaxed) / n;
+    return std::max(0.0, x.squares.load(std::memory_order_relaxed) / n - mean * mean) / (n - 1);
+  };
+  return kSigmas * std::sqrt(variance_of_mean(a) + variance_of_mean(b));
+}
+// Do the measurements tell which of the two is faster, or that it does not matter?
+bool comparable(const Arm& a, const Arm& b) {
+  if (!measured(a) || !measured(b)) return false;
+  if (std::min(a.chunks.load(std::memory_order_relaxed), b.chunks.load(std::memory_order_relaxed)) >= kDecisiveChunks) return true;
+  const double difference = std::abs(a.rate() - b.rate()), d = doubt(a, b);
+  return difference > d || difference + d <= kSame * std::min(a.rate(), b.rate());
+}
 
 uint32_t arms_left(const Race& r) {
   uint32_t left = 0;
@@ -110,6 +135,16 @@ void publish_specials(ClassState& c, std::vector<const Variant*> v) {
 
 void update_settled(ClassState& c);
 
+void start_trial(ClassState& c, const Variant* special, const Variant* rival) {
+  Race& r = c.race_state;
+  auto trial = std::make_unique<Race::Trial>();
+  trial->special.variant = special;
+  trial->rival.variant = rival;
+  r.trial.store(trial.get(), std::memory_order_release);
+  r.trials.push_back(std::move(trial));
+  r.unsettled = 0;  // it gets its time before a decision is forced
+}
+
 enum class Origin { Fresh, Successor /* of the special variant in use, made from a better general one */, Record /* it won in an earlier process */ };
 void special_arrived(ClassState& c, const Variant* v, Origin origin) {
   Race& r = c.race_state;
@@ -121,11 +156,7 @@ void special_arrived(ClassState& c, const Variant* v, Origin origin) {
   if (const SpecialList* old = c.special.load(std::memory_order_relaxed)) all = old->v;
   if (std::find(all.begin(), all.end(), v) != all.end()) return;
   if (origin != Origin::Record) {
-    auto trial = std::make_unique<Race::Trial>();
-    trial->special.variant = v;
-    trial->rival.variant = origin == Origin::Successor && !all.empty() ? all.front() : c.best.load(std::memory_order_acquire);
-    r.trial.store(trial.get(), std::memory_order_release);
-    r.trials.push_back(std::move(trial));
+    start_trial(c, v, origin == Origin::Successor && !all.empty() ? all.front() : c.best.load(std::memory_order_acquire));
     c.tuning.store(1, std::memory_order_release);
   }
   all.insert(all.begin(), v);
@@ -223,18 +254,19 @@ std::optional<CompileSpec> observe(ClassState& c, const LaunchPlan& p, const GwL
 void decide_trial(ClassState& c, bool enough) {
   Race& r = c.race_state;
   Race::Trial* t = r.trial.load(std::memory_order_acquire);
-  if (!t || !(enough || (measured(t->special) && measured(t->rival)))) return;
-  const bool keep = !t->rival.threads || !t->special.threads || t->special.rate() <= kGain * t->rival.rate();
-  log(2, "%s: special variant %u %s: %.3f against %.3f ns per thread", c.kernel->name().c_str(), t->special.variant->id, keep ? "stays" : "goes", t->special.rate(),
-      t->rival.rate());
-  if (!keep) {
-    std::vector<const Variant*> rest;
-    if (const SpecialList* s = c.special.load(std::memory_order_relaxed)) rest = s->v;
-    std::erase(rest, t->special.variant);
-    publish_specials(c, std::move(rest));
-  }
+  if (!t || !(enough || comparable(t->special, t->rival))) return;
+  const Arm &special = t->special, &rival = t->rival;
+  const bool keep = !rival.threads || !special.threads || special.rate() <= kGain * rival.rate();
+  log(2, "%s: special variant %u %s: %.3f against %.3f ns per thread", c.kernel->name().c_str(), special.variant->id, keep ? "stays" : "goes", special.rate(), rival.rate());
   r.trial.store(nullptr, std::memory_order_release);
   r.dirty = true;
+  if (keep) return;
+  std::vector<const Variant*> rest;
+  if (const SpecialList* s = c.special.load(std::memory_order_relaxed)) rest = s->v;
+  std::erase(rest, special.variant);
+  // Is the next one, which may be made from older code, worth more?
+  if (!rest.empty()) start_trial(c, rest.front(), c.best.load(std::memory_order_acquire));
+  publish_specials(c, std::move(rest));
 }
 
 void decide_race(ClassState& c, bool enough) {
@@ -242,12 +274,9 @@ void decide_race(ClassState& c, bool enough) {
   const uint32_t n = r.n.load(std::memory_order_acquire);
   if (arms_left(r) < 2) return;
   Arm* leader = nullptr;
-  bool all_measured = true;
   for (uint32_t i = 0; i < n; i++) {
     Arm& a = r.arms[i];
-    if (a.out.load(std::memory_order_relaxed)) continue;
-    all_measured &= measured(a);
-    if (a.chunks >= kHopelessChunks && (!leader || a.rate() < leader->rate())) leader = &a;
+    if (!a.out.load(std::memory_order_relaxed) && a.chunks >= kHopelessChunks && (!leader || a.rate() < leader->rate())) leader = &a;
   }
   if (!leader) {
     if (!enough) return;
@@ -257,7 +286,8 @@ void decide_race(ClassState& c, bool enough) {
   for (uint32_t i = 0; i < n; i++) {
     Arm& a = r.arms[i];
     if (&a == leader || a.out) continue;
-    if (enough || all_measured || (a.chunks >= kHopelessChunks && a.rate() > kHopeless * leader->rate())) a.out = true;
+    const bool hopeless = a.chunks >= kHopelessChunks && a.rate() > kHopeless * leader->rate() && a.rate() - leader->rate() > doubt(a, *leader);
+    if (enough || hopeless || comparable(a, *leader)) a.out = true;
   }
   if (arms_left(r) > 1) return;
   log(2, "%s: %s variant %u wins with %.3f ns per thread: %s", c.kernel->name().c_str(), backend_name(leader->variant->spec.backend), leader->variant->id, leader->rate(),
@@ -265,7 +295,11 @@ void decide_race(ClassState& c, bool enough) {
   r.dirty = true;
   if (c.best.load(std::memory_order_acquire) == leader->variant) return;
   Kernel::Impl::of(*c.kernel).publish_best(c, leader->variant);
-  if (c.special.load(std::memory_order_relaxed)) r.respecialise.store(true, std::memory_order_relaxed);
+  // Special variants made from other code beat that, but do they beat this? And this one may have special versions, too.
+  if (const SpecialList* s = c.special.load(std::memory_order_relaxed)) {
+    start_trial(c, s->v.front(), leader->variant);
+    r.respecialise.store(true, std::memory_order_relaxed);
+  }
 }
 
 // More variants to race, once the class has shown that it matters.
@@ -345,7 +379,8 @@ void recall_winner(Kernel::Impl& k, ClassState& c, std::vector<Proposal>* propos
   std::erase_if(*proposals, [&](const Proposal& p) { return p.spec.key() == best.key(); });
   const double cost = proposals->empty() ? 1 : 0.9 * proposals->front().cost, compile_us = proposals->empty() ? 1000 : proposals->front().compile_us;
   proposals->insert(proposals->begin(), {best, cost, compile_us});
-  for (const CompileSpec& s : specials) k.build_later(s, Urgency::Background, [&c](const Variant* v) { special_arrived(c, v, Origin::Record); });
+  // The last to arrive is tried first: keep the order in which they were in use.
+  for (size_t i = specials.size(); i--;) k.build_later(specials[i], Urgency::Background, [&c](const Variant* v) { special_arrived(c, v, Origin::Record); });
 }
 
 void save_winners(Kernel::Impl& k) {
@@ -415,9 +450,9 @@ Expected<Choice> Tuner::choose(LaunchPlan& p, const GwLaunch& launch, const anal
   if (std::unique_lock lock(r.m, std::try_to_lock); lock && !settled) {
     if (++r.unsettled >= 4 * kPatience) {
       r.unsettled = 0;
+      r.respecialise.store(false, std::memory_order_relaxed);  // no successor came. The race may ask for another one
       decide_trial(*c, true);
       decide_race(*c, true);
-      r.respecialise.store(false, std::memory_order_relaxed);
     }
     update_settled(*c);
   }
@@ -427,8 +462,10 @@ Expected<Choice> Tuner::choose(LaunchPlan& p, const GwLaunch& launch, const anal
 const Variant* Tuner::pick_racing(const Choice& c, LaunchPlan& p, uint32_t slot) {
   ClassState* state = state_of(p);
   if (!state) return c.v[0];
+  // Not strictly in turn: a slot often gets the same chunks in every launch, and then each variant would, too. No number of launches could tell slow code from
+  // chunks with much work.
   const uint32_t turn = state->race_state.turn[slot % 64].fetch_add(1, std::memory_order_relaxed);
-  return c.v[(turn + slot) % c.n];
+  return c.v[hash_combine(turn, slot) % c.n];
 }
 
 void Tuner::report(LaunchPlan& p, const Variant* v, uint64_t threads, uint64_t ns) {

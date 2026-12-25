@@ -15,5 +15,11 @@ gw_header_check(
 add_test(NAME contract.frozen_headers COMMAND ${PROJECT_SOURCE_DIR}/tools/frozen-headers check)
 set_tests_properties(contract.frozen_headers PROPERTIES LABELS contract)
 
+# The whole engine through the public API: is every part used where it should be?
+gw_test(fires MODULE integration SOURCES integration/fires_test.cpp LIBS ghostwarp)
+if(TARGET test_fires)
+  target_compile_definitions(test_fires PRIVATE GW_CORPUS="${PROJECT_SOURCE_DIR}/src/ptx/tests/corpus")
+endif()
+
 add_subdirectory(oracle)
 add_subdirectory(fuzz)

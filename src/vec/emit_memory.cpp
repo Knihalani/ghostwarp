@@ -117,13 +117,14 @@ void Emitter::load(LoadInst& l, const Mask& m) {
   });
 }
 
-Value* Emitter::last_active(const Mask& m, Value* v) {
+Value* Emitter::last_active(const Mask& m, Value* v) { return last_active(m, v, 0, rows_); }
+Value* Emitter::last_active(const Mask& m, Value* v, int row, int end) {
   if (t_.threads() == 1) return scalar(v, 0);
   const Shape s = shapes_.of(v);
   if (s.uniform()) return scalar(v, 0);
-  if (m.all) return element(v, rows_ - 1, parts_ - 1, b_.getInt32(lanes_ - 1));
+  if (m.all) return element(v, end - 1, parts_ - 1, b_.getInt32(lanes_ - 1));
   Value* last = nullptr;
-  for (int r = 0; r < rows_; r++) {
+  for (int r = row; r < end; r++) {
     for (int p = 0; p < parts_; p++) {
       Value* who = bits(m, r, p);
       Value* lane = b_.CreateSub(b_.getIntN(lanes_, lanes_ - 1), b_.CreateBinaryIntrinsic(Intrinsic::ctlz, who, b_.getFalse()));

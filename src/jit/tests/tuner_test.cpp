@@ -62,6 +62,36 @@ TEST_F(Tuning, TheFasterVariantWinsWhateverItsProposalSaid) {
   EXPECT_EQ(launch(k, 1000, cost)->spec.tile.rows, 2);
 }
 
+// One of the two chunks of each slot has eighty times as much work, like some rows of a Mandelbrot picture, and it is the same one in every launch. The faster variant
+// once lost such races whenever it happened to get the heavy chunks.
+TEST_F(Tuning, ChunksWithUnequalWorkDoNotDecideTheRace) {
+  wfv->use_guards = false;
+  jit::Proposal slow, fast;
+  slow.spec.tile.rows = 1, slow.cost = 1.0;
+  fast.spec.tile.rows = 2, fast.cost = 1.1;
+  for (const uint32_t heavy : {0u, 1u}) {
+    wfv->proposals = {slow, fast};
+    auto prog = program();
+    jit::Kernel& k = **prog->kernel("scale");
+    std::vector<int32_t> data(128 * 16, 3);
+    for (int32_t n = 0; n < 600; n++) {
+      gwt::Call call(128, 16);
+      call.with(data.data(), n);
+      jit::LaunchPlan* p = *k.plan({128, 1, 1}, {16, 1, 1}, 0, 0);
+      call.launch.plan = p;
+      auto c = Tuner::get().choose(*p, call.launch, nullptr);
+      ASSERT_TRUE(c.ok()) << c.error().detail;
+      for (uint32_t chunk = 0; chunk < 8; chunk++) {
+        const jit::Variant* v = Tuner::get().pick(*c, *p, chunk / 2);
+        const double ns = ((chunk + chunk / 2) % 2 == heavy ? 4000.0 : 50.0) * (v->spec.tile.rows == 2 ? 1 : 3);
+        Tuner::get().report(*p, v, 256, uint64_t(256 * ns));
+      }
+    }
+    EXPECT_EQ(class_of(k, 128).tuning, 2);
+    EXPECT_EQ(class_of(k, 128).best.load()->spec.tile.rows, 2) << "heavy chunks: " << heavy;
+  }
+}
+
 TEST_F(Tuning, GuardedCodeStaysInUseAfterSettling) {
   auto prog = program();
   jit::Kernel& k = **prog->kernel("scale");

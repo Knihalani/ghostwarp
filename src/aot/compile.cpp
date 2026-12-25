@@ -28,6 +28,9 @@
 namespace gw::aot {
 namespace {
 
+// For back ends that leave the limit of the inline entry to the engine. The same number as in jit/engine/kernel.cpp, which gives the reason.
+constexpr uint32_t kInlineBudget = 32768;
+
 void start_llvm() {
   static std::once_flag once;
   std::call_once(once, [] {
@@ -286,7 +289,12 @@ Expected<std::string> build_image(const CanonicalProgram& p, const BuildOptions&
         bool done = false;
         for (const auto& b : backends) {
           if (done) break;
-          const std::vector<Range> globals(k.info.globals.size());
+          // Nobody knows the values of the module's variables yet. Back ends may read those that the slots describe: let them see zeros, like the parameters.
+          uint64_t extent = 0;
+          for (const Slot& s : k.info.slots) if (s.source == Slot::Const) extent = std::max<uint64_t>(extent, s.offset + uint64_t(s.size));
+          const std::vector<char> zeros(extent + 64, 0);
+          const auto at = reinterpret_cast<uintptr_t>(zeros.data());
+          const std::vector<Range> globals(k.info.globals.size(), Range{at, at + zeros.size()});
           std::vector<char> params(k.info.param_bytes + 64, 0);
           GwLaunch launch;
           launch.params = params.data();
@@ -303,6 +311,7 @@ Expected<std::string> build_image(const CanonicalProgram& p, const BuildOptions&
             q.spec.fp16 = t.fp16;
             q.spec.bf16 = t.bf16;
             q.spec.grid = shape.grid;
+            if (q.spec.entries & jit::kInline && !q.spec.inline_budget) q.spec.inline_budget = kInlineBudget;
             if (q.spec.block == Dim3{0, 0, 0} || shape.block.x) q.spec.block = shape.block;
             else if (!shape.block.x) continue;  // fixed to a block that nobody asked for
             q.spec.guards.insert(q.spec.guards.end(), shape.guards.begin(), shape.guards.end());

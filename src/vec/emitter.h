@@ -78,6 +78,7 @@ class Emitter {
   llvm::Value* clone_scalar(llvm::Instruction& i, int row);
   llvm::Value* vector_op(llvm::Instruction& i, int row, int part);
   llvm::Value* divide(llvm::Instruction& i, const Mask& m, int row, int part);
+  llvm::Value* divide_scalar(llvm::Instruction& i, int row);
   llvm::Value* extend_strided(llvm::Instruction& i, int row);
   void vector_intrinsic(llvm::CallInst& c);
   void math(llvm::CallInst& c, const Mask& m);
@@ -101,6 +102,7 @@ class Emitter {
   llvm::Value* one_atomic(llvm::Instruction& i, llvm::ArrayRef<llvm::Value*> operands);
   llvm::Value* only_if(llvm::Value* cond, llvm::Value* address);   // the address, or that of a dummy
   llvm::Value* last_active(const Mask& m, llvm::Value* v);         // the value of the highest active thread
+  llvm::Value* last_active(const Mask& m, llvm::Value* v, int row, int end);  // the same among the rows [row, end)
   bool is_global(const llvm::Value* address) const;
   llvm::Value* any_row(const Mask& m, int part);                   // threads of any row
   llvm::Value* one_by_one(llvm::Value* address, llvm::Value* who, int row, int part);

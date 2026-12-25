@@ -100,9 +100,10 @@ struct Arm {
   double expected_ns = 0;            // per thread, from the back end's proposal
   std::atomic<uint64_t> threads{0}, ns{0};
   std::atomic<uint32_t> chunks{0};
+  std::atomic<double> sum{0}, squares{0};  // of the times per thread of single chunks
   std::atomic<bool> out{false};
   double rate() const { const uint64_t t = threads.load(std::memory_order_relaxed); return t ? double(ns.load(std::memory_order_relaxed)) / double(t) : 0; }
-  void clear() { threads = 0; ns = 0; chunks = 0; out = false; }
+  void clear() { threads = 0; ns = 0; chunks = 0; sum = 0; squares = 0; out = false; }
 };
 
 struct ClassState;

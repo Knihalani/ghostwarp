@@ -79,11 +79,16 @@ struct Device::Impl {
   static std::atomic<Impl*> instance;
 
   // --- when is it worth waiting for company?
-  bool window_pays() const { return launches_per_window_.load(std::memory_order_relaxed) >= 1.5f; }
+  // If windows had several launches lately, or if this one has: the average learns only at a sync, and a program that begins with a sync after each launch may then
+  // run a loop of thousands of launches without any.
+  bool window_pays() const {
+    return launches_per_window_.load(std::memory_order_relaxed) >= 1.5f || window_launches_.load(std::memory_order_relaxed) >= kLongWindow;
+  }
   void count_launches(uint32_t n) { window_launches_.fetch_add(n, std::memory_order_relaxed); }
   void end_window();
   // As long as one of the last launches wanted company, nobody gets immediate mode: those launches would run alone.
   static constexpr uint32_t kCompanyLasts = 128;
+  static constexpr uint32_t kLongWindow = 4;     // launches since the last sync, including the one being submitted
 
   // The positions behind the last operations of each kind of Visible. Written under the lock of the log.
   std::atomic<uint64_t> pinned_writer{0}, foreign_writer{0}, other_effect{0};

@@ -67,7 +67,7 @@ void Emitter::instruction(Instruction& i, const Mask& m) {
   const Shape s = shapes_.of(&i);
   if (!s.varying()) {
     const bool ext = s.kind == Shape::Strided && (isa<SExtInst>(i) || isa<ZExtInst>(i));
-    set_scalar(i, [&](int r) { return ext ? extend_strided(i, r) : clone_scalar(i, r); });
+    set_scalar(i, [&](int r) { return ext ? extend_strided(i, r) : i.isIntDivRem() && !m.all ? divide_scalar(i, r) : clone_scalar(i, r); });
   } else if (i.isIntDivRem()) {
     set_vec(i, [&](int r, int p) { return divide(i, m, r, p); });
   } else {
@@ -114,7 +114,12 @@ Value* Emitter::divide(Instruction& i, const Mask& m, int row, int part) {
   const bool rem = opcode == Instruction::SRem || opcode == Instruction::URem;
   if (const auto* c = dyn_cast<ConstantInt>(i.getOperand(1)); c && !c->isZero() && !c->isMinusOne()) return b_.CreateBinOp(opcode, x, y);
   Value* one = ConstantInt::get(y->getType(), 1);
-  if (!m.all) y = b_.CreateSelect(part_mask(m, row, part), y, one);
+  if (!m.all) {
+    // LLVM 18 takes `x / select(mask, <0, 3, 6>, 1)` for `x / 1`: with the first arm the whole vector would be undefined, it says, although the mask never picks that
+    // zero. So no zero gets that far. (Not a matter for the quotients in double precision below.)
+    if (t->getIntegerBitWidth() > 32) y = b_.CreateSelect(b_.CreateICmpEQ(y, Constant::getNullValue(y->getType())), one, y);
+    y = b_.CreateSelect(part_mask(m, row, part), y, one);
+  }
   if (t->getIntegerBitWidth() > 32) return b_.CreateBinOp(opcode, x, y);
   Type *fp = wide(b_.getDoubleTy()), *wide_t = wide(t);
   Value *fx = is_signed ? b_.CreateSIToFP(x, fp) : b_.CreateUIToFP(x, fp), *fy = is_signed ? b_.CreateSIToFP(y, fp) : b_.CreateUIToFP(y, fp);
@@ -122,6 +127,22 @@ Value* Emitter::divide(Instruction& i, const Mask& m, int row, int part) {
   // INT_MIN / -1 is 2^31, outside the range of the conversion; lowering has excluded it for the threads that take part.
   q = b_.CreateFreeze(is_signed ? b_.CreateFPToSI(q, wide_t) : b_.CreateFPToUI(q, wide_t));
   return rem ? b_.CreateSub(x, b_.CreateMul(q, y)) : q;
+}
+
+// One division for a whole row. A row in which no thread takes part is computed along with the others, and its operands can be anything: 0, or INT_MIN / -1.
+Value* Emitter::divide_scalar(Instruction& i, int row) {
+  auto* c = cast<Instruction>(clone_scalar(i, row));
+  Value *x = c->getOperand(0), *y = c->getOperand(1);
+  if (const auto* k = dyn_cast<ConstantInt>(y); k && !k->isZero() && !k->isMinusOne()) return c;
+  IRBuilderBase::InsertPointGuard guard(b_);
+  b_.SetInsertPoint(c);
+  const unsigned bits = i.getType()->getIntegerBitWidth();
+  Value* traps = b_.CreateICmpEQ(y, b_.getIntN(bits, 0));
+  if (i.getOpcode() == Instruction::SDiv || i.getOpcode() == Instruction::SRem) {
+    traps = b_.CreateOr(traps, b_.CreateAnd(b_.CreateICmpEQ(y, b_.getInt(APInt::getAllOnes(bits))), b_.CreateICmpEQ(x, b_.getInt(APInt::getSignedMinValue(bits)))));
+  }
+  c->setOperand(1, b_.CreateSelect(traps, b_.getIntN(bits, 1), y));
+  return c;
 }
 
 // ---- calls --------------------------------------------------------------------------------------------------------------------------------------------------
@@ -324,7 +345,9 @@ void Emitter::tile_operation(CallInst& c, TileOpInfo op, const Mask& m) {
       const uint64_t size = dl_.getTypeAllocSize(t);
       if (s.scope != ContextSlot::PerThread || t_.threads() == 1) {
         for (int r = 0; r < (s.scope == ContextSlot::PerRow ? rows_ : 1); r++) {
-          Value* x = scalar(v, r);
+          // The threads agreed on the value before the kernel was split at its barriers. Simplification afterwards may have merged blocks so that the analysis no
+          // longer sees it (the entry of a loop that became a join): any thread that is here will do.
+          Value* x = !shapes_.of(v).varying() ? scalar(v, r) : s.scope == ContextSlot::PerRow ? last_active(m, v, r, r + 1) : last_active(m, v, 0, rows_);
           b_.CreateAlignedStore(x->getType() == t ? x : b_.CreateZExt(x, t), slot_address(s, r, size), Align(size));
         }
         return;

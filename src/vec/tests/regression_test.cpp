@@ -39,6 +39,20 @@ TEST(Regression, BarrierLoopAfterReturn) {
   for (uint64_t seed = 1; seed <= 2; seed++) expect_same_everywhere(k, {3, 1, 1}, {seed == 1 ? 40u : 33u, 1, 1}, seed, true, 2);
 }
 
+TEST(Regression, LoopEntryBecomesJoin) {
+  RandomKernel k = load("loop_entry_becomes_join", {.barriers = true});
+  k.info.uses_shared = true;
+  k.info.static_shared = 4096;
+  for (uint64_t seed = 1; seed <= 2; seed++) expect_same_everywhere(k, {3, 1, 1}, {seed == 1 ? 128u : 33u, 1, 1}, seed, true, 2);
+}
+
+TEST(Regression, DivisorZeroInIdleLane) {
+  RandomKernel k = load("divisor_zero_in_idle_lane", {.barriers = true});
+  k.info.uses_shared = true;
+  k.info.static_shared = 4096;
+  for (uint64_t seed = 1; seed <= 2; seed++) expect_same_everywhere(k, {5, 1, 1}, {seed == 1 ? 14u : 16u, 1, 1}, seed, true, 100);
+}
+
 // Threads take pieces of a buffer with an atomic counter. The order is free, but the pieces must be disjoint and without gaps.
 TEST(Regression, AppendBuffer) {
   const RandomKernel k = load("append_buffer", {.gid_only = true, .atomics = true});
