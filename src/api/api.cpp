@@ -16,7 +16,9 @@
 #include "planner/planner.h"
 #include "runtime/arena.h"
 #include "runtime/device.h"
+#include "runtime/fork.h"
 #include "runtime/pool.h"
+#include "runtime/stream_handles.h"
 #include "runtime/trace.h"
 
 using namespace gw;
@@ -35,6 +37,13 @@ namespace {
 struct Stub { gwModule module; std::string name; std::atomic<gwFunction> function{nullptr}; };
 struct Stubs { std::shared_mutex mu; std::unordered_map<const void*, std::unique_ptr<Stub>> map; };
 Stubs& stubs() { static Stubs* s = new Stubs; return *s; }
+// The functions of the stubs that this thread launched last. Out of date as soon as any registration changes.
+std::atomic<uint32_t> g_stub_generation{0};
+struct RecentStubs {
+  struct Entry { const void* key = nullptr; gwFunction function = nullptr; uint32_t generation = 0; } entries[64];
+  Entry& entry(const void* key) { return entries[(uintptr_t(key) * 0x9E3779B97F4A7C15ull) >> 58]; }
+};
+thread_local RecentStubs t_recent_stubs;
 std::atomic<uint32_t>& process_contract() { static std::atomic<uint32_t> c{config().contract}; return c; }
 
 rt::Device& device() {
@@ -44,10 +53,15 @@ rt::Device& device() {
 bool blocking(gwStream s) { return s == GW_STREAM_BLOCKING; }
 rt::CopyMode copy_mode(gwStream s) { return blocking(s) ? rt::CopyMode::Blocking : rt::CopyMode::Async; }
 rt::StreamId id(gwStream s) { return s && !blocking(s) ? s->id : 0; }
+// Waits for all operations, also with GW_LAZY_SYNC=1. Returns the sticky error.
+gwResult finish_everything() { return device().host_access({}, GW_READ); }
 gwResult fail(gwResult r, const char* why) { set_error_detail(why); return r; }
 gwResult fail(const Error& e) { return set_error(e); }
 #define GW_REQUIRE(cond) if (!(cond)) return fail(GW_ERROR_INVALID_VALUE, "requirement failed: " #cond)
-#define GW_PERMITTED if (!rt::api_permitted()) return fail(GW_ERROR_NOT_PERMITTED, "called from a parallel region, a host function or a native operation")
+// The first line of every function: nothing works in a child process whose parent has used the engine.
+#define GW_ALIVE if (rt::engine_lost()) return fail(GW_ERROR_NOT_INITIALIZED, "this process was forked after ghostwarp had started; the child cannot use it")
+// The first line of every function that submits or waits.
+#define GW_PERMITTED GW_ALIVE; if (!rt::api_permitted()) return fail(GW_ERROR_NOT_PERMITTED, "called from a parallel region, a host function or a native operation")
 
 uint32_t effective(gwFunction f, uint32_t per_launch) {
   return per_launch == uint32_t(GW_CONTRACT_INHERIT) ? f->contract.load(std::memory_order_relaxed) : per_launch & GW_CONTRACT_ALL;
@@ -124,7 +138,12 @@ gwResult gwDeviceGetInfo(gwDeviceInfo* out) {
 
 gwResult gwMemAlloc(void** out, size_t bytes, uint32_t flags) {
   GW_REQUIRE(out && (flags & ~uint32_t(GW_MEM_HOST | GW_MEM_MANAGED | GW_MEM_ZERO)) == 0);
+  GW_ALIVE;
   void* p = bytes ? rt::arena_alloc(bytes, flags) : nullptr;
+  if (bytes && !p && rt::api_permitted()) {  // memory whose release is still pending may be enough
+    if (gwResult r = finish_everything()) return r;
+    p = rt::arena_alloc(bytes, flags);
+  }
   if (bytes && !p) return fail(GW_ERROR_OUT_OF_MEMORY, "allocation refused");
   *out = p;
   return GW_OK;
@@ -132,8 +151,6 @@ gwResult gwMemAlloc(void** out, size_t bytes, uint32_t flags) {
 gwResult gwMemFreeAsync(void* p, gwStream s) {
   if (!p) return GW_OK;
   GW_PERMITTED;
-  rt::AllocInfo a;
-  if (!rt::arena_find(uintptr_t(p), &a) || a.range.lo != uintptr_t(p)) return fail(GW_ERROR_INVALID_VALUE, "not the start of an allocation");
   return device().free_async(p, id(s));
 }
 gwResult gwMemFree(void* p) { return gwMemFreeAsync(p, nullptr); }
@@ -150,11 +167,12 @@ gwResult gwMemGetInfo(uint64_t* free_bytes, uint64_t* total_bytes) {
   if (total_bytes) *total_bytes = a.limit;
   return GW_OK;
 }
-gwResult gwMemRegister(void* p, size_t bytes) { return rt::arena_register(p, bytes, GW_MEM_HOST); }
+gwResult gwMemRegister(void* p, size_t bytes) { GW_ALIVE; return rt::arena_register(p, bytes, GW_MEM_HOST); }
 gwResult gwMemUnregister(void* p) {
   GW_PERMITTED;
-  if (gwResult r = device().sync_all()) return r;
-  return rt::arena_unregister(p);
+  GW_REQUIRE(p);
+  if (gwResult r = device().unregister_async(p, 0)) return r;
+  return device().sync_all();
 }
 gwResult gwMemUnregisterAsync(void* p, gwStream s) { GW_PERMITTED; GW_REQUIRE(p); return device().unregister_async(p, id(s)); }
 
@@ -194,11 +212,13 @@ gwResult gwStreamCreate(gwStream* out) {
   rt::StreamId i;
   if (gwResult r = device().stream_create(&i)) return r;
   *out = new gwStream_st{i};
+  rt::bind_stream_handle(i, *out);
   return GW_OK;
 }
 gwResult gwStreamDestroy(gwStream s) {
   GW_PERMITTED;
   GW_REQUIRE(s && !blocking(s));
+  rt::bind_stream_handle(s->id, nullptr);
   const gwResult r = device().stream_destroy(s->id);
   delete s;
   return r;
@@ -219,6 +239,7 @@ gwResult gwEventSync(gwEvent e) { GW_PERMITTED; GW_REQUIRE(e); return device().e
 gwResult gwEventElapsedNs(gwEvent a, gwEvent b, uint64_t* ns) { GW_REQUIRE(a && b && ns); return device().event_elapsed_ns(a, b, ns); }
 
 gwResult gwModuleLinkData(gwModule* out, const void* const* images, const size_t* bytes, uint32_t n, const gwModuleOptions* opts) {
+  GW_ALIVE;
   GW_REQUIRE(out && images && bytes && n);
   std::vector<std::string_view> v;
   for (uint32_t i = 0; i < n; i++) { GW_REQUIRE(images[i]); v.emplace_back(static_cast<const char*>(images[i]), bytes[i]); }
@@ -228,17 +249,19 @@ gwResult gwModuleLoadData(gwModule* out, const void* image, size_t bytes, const 
 gwResult gwModuleUnload(gwModule m) {
   GW_PERMITTED;
   GW_REQUIRE(m);
-  const gwResult r = device().sync_all();
+  const gwResult r = finish_everything();
   for (auto& [name, f] : m->functions) device().forget_kernel_plans(f->kernel);  // also tells the planner, through its executor
   {
     Stubs& s = stubs();
     std::unique_lock g(s.mu);
     std::erase_if(s.map, [&](auto& kv) { return kv.second->module == m; });
+    g_stub_generation++;
   }
   delete m;
   return r;
 }
 gwResult gwModuleGetFunction(gwFunction* out, gwModule m, const char* name) {
+  GW_ALIVE;
   GW_REQUIRE(out && m && name);
   std::lock_guard g(m->mu);
   auto it = m->functions.find(name);
@@ -312,6 +335,7 @@ gwResult gwLaunchNative(gwNativeFn fn, const void* ctx, size_t ctx_bytes, const 
 gwResult gwParallelFor(int64_t n, int64_t grain, void (*fn)(void*, int64_t, int64_t, int), void* ctx) {
   GW_REQUIRE(n >= 0 && fn);
   if (!n) return GW_OK;
+  device();                          // fn may look for errors, and cannot start the device itself
   struct Loop { int64_t n, per; void (*fn)(void*, int64_t, int64_t, int); void* ctx; };
   const int64_t slots = rt::num_slots(), chunks = std::clamp<int64_t>(n / std::max<int64_t>(grain, 1), 1, 16 * slots);
   Loop loop{n, (n + chunks - 1) / chunks, fn, ctx};
@@ -321,7 +345,12 @@ gwResult gwParallelFor(int64_t n, int64_t grain, void (*fn)(void*, int64_t, int6
   }, &loop));
 }
 
-gwResult gwEnableReports(int on) { rt::enable_reports(on != 0); return GW_OK; }
+gwResult gwEnableReports(int on) {
+  GW_PERMITTED;
+  rt::enable_reports(on != 0);
+  if (on) device().drop_fast_plans(nullptr);  // immediate launches leave no report, so there must not be any
+  return GW_OK;
+}
 gwResult gwGetLaunchReport(gwStream s, gwLaunchReport* out) {
   GW_REQUIRE(out && out->struct_size == sizeof(gwLaunchReport));
   return rt::last_report(id(s), out) ? GW_OK : GW_ERROR_NOT_FOUND;
@@ -329,7 +358,12 @@ gwResult gwGetLaunchReport(gwStream s, gwLaunchReport* out) {
 const char* gwPassName(uint32_t bit) { auto v = planner::list_passes(); return bit < v.size() ? v[bit].name : nullptr; }
 gwResult gwCounterGet(const char* name, uint64_t* value) { GW_REQUIRE(name && value); return rt::counter_find(name, value) ? GW_OK : GW_ERROR_NOT_FOUND; }
 gwResult gwCounterResetAll(void) { for (rt::Counter* c = rt::counter_list(); c; c = rt::counter_next(c)) c->reset(); return GW_OK; }
-gwResult gwQuiesce(void) { GW_PERMITTED; const gwResult r = device().sync_all(); jit::Engine::get().wait_idle(); return r; }
+gwResult gwQuiesce(void) {
+  GW_PERMITTED;
+  const gwResult r = finish_everything();
+  jit::Engine::get().wait_idle();
+  return r;
+}
 
 gwResult gwRegisterStub(const void* key, gwModule m, const char* name) {
   GW_REQUIRE(key && m && name);
@@ -337,6 +371,7 @@ gwResult gwRegisterStub(const void* key, gwModule m, const char* name) {
   std::unique_lock g(s.mu);
   auto& e = s.map[key];
   e.reset(new Stub{m, name});
+  g_stub_generation++;
   return GW_OK;
 }
 gwResult gwStubFunction(const void* key, gwFunction* out) {
@@ -354,8 +389,14 @@ gwResult gwStubFunction(const void* key, gwFunction* out) {
   return GW_OK;
 }
 gwResult gwLaunchStub(const void* key, gwDim3 grid, gwDim3 block, uint32_t dyn, void* const* args, gwStream s) {
-  gwFunction f;
-  if (gwResult r = gwStubFunction(key, &f)) return r;
+  GW_ALIVE;
+  const uint32_t generation = g_stub_generation.load(std::memory_order_acquire);
+  RecentStubs::Entry& recent = t_recent_stubs.entry(key);
+  gwFunction f = recent.function;
+  if (recent.key != key || recent.generation != generation || !f) {
+    if (gwResult r = gwStubFunction(key, &f)) return r;
+    recent = {key, f, generation};
+  }
   return launch({.f = f, .grid = grid, .block = block, .dynamic_shared = dyn, .args = args, .stream = s, .stub = key});
 }
 
