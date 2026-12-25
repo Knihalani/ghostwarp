@@ -55,11 +55,11 @@ def schedule(launches):
     return [(2 << s, 1 << t) for s in range(9) for t in range(s, -1, -1)][:launches]
 
 
-def generate(seed):
+def generate(seed, big=False):
     rng = random.Random(seed * 104729 + 7)
     family = rng.choice(list(FAMILIES))
     body, threads, block = FAMILIES[family]
-    n = rng.choice([32, 32, 32, 40, 64, 96])
+    n = rng.choice([32, 32, 32, 40, 64, 96]) if not big else rng.choice([128, 160, 200, 208, 256, 320, 400])
     threads = {"all": n * n, "rows": n, "half": 512}[threads]
     features = {family}
     names = {x: x.upper() for x in "abcpqr"}
@@ -86,7 +86,7 @@ def generate(seed):
         spec += [f"arg buf {names[x]}" for x in "abcpqr"] + ["arg buf H", "arg buf O", f"arg s32 {n}", f"arg s32 {threads}", f"arg s32 {stage}", f"arg s32 {step}",
                  f"launch k {-(-threads // block)} 1 1 {block} 1 1"]
     layout = [("A", size, "f32"), ("B", size, "f32"), ("C", size, "f32"), ("P", size, "u32"), ("Q", size, "u32"), ("R", size, "u32"), ("H", 128, "u32"), ("O", size, "u32")]
-    return Program(f"liftable{seed}", source, "\n".join(spec) + "\n", layout, features=features, maybe_invalid=True)
+    return Program(f"liftable{seed}", source, "\n".join(spec) + "\n", layout, features=features, maybe_invalid=True, seed=seed)
 
 
 def split_statements(body):

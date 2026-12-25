@@ -46,6 +46,9 @@ def matrix():
           Config("no-tune", {"GW_TUNE": "0"}),
           Config("pad=64", args=["--pad", "64"]),
           Config("pad=8", args=["--pad", "8"])]
+    # Users have the cache of compiled code on: the first run fills it, the second one, another process, runs what it finds there.
+    c += [Config("cache=cold", {"GW_CACHE": "@", "GW_BACKGROUND": "0"}, ["--repeat", "2"], repeat=2),
+          Config("cache=warm", {"GW_CACHE": "@"}, ["--repeat", "2"], repeat=2)]
     c += [Config("passes=none", {"GW_PASSES": "none"})]
     c += [Config(f"passes=-{p}", {"GW_PASSES": f"-{p}"}) for p in PASSES]
     c += [Config(f"passes=only:{p}", {"GW_PASSES": f"only:{p}"}) for p in PASSES]
@@ -84,9 +87,9 @@ def select(text, seed=0):
     return chosen
 
 
-def environment(config):
-    """The environment of gwrun: the caller's, without its GW_ settings, plus those of the configuration."""
+def environment(config, cache="off"):
+    """The environment of gwrun: the caller's, without its GW_ settings, plus those of the configuration. cache: the directory for configurations that want one."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GW_")}
     env.setdefault("GW_CACHE", "off")     # what is under test is the compiler, not its cache
-    env.update(config.env)
+    env.update({k: str(cache) if v == "@" else v for k, v in config.env.items()})
     return env

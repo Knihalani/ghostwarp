@@ -84,6 +84,24 @@ def prepare(programs, work, opt="-O3", oracle=None, host=True):
     return cases
 
 
+def enlarge(cases, programs, work, opt):
+    """The same programs with larger grids, which would take the oracle minutes. It has approved the small ones; here the scalar back end without passes
+    says what is right. That is no independent opinion: it finds what passes and vector code do wrong at sizes where they act, and nothing else."""
+    plain = configs.Config("plain", {"GW_PASSES": "none", "GW_BACKEND": "scalar", "GW_BACKGROUND": "0"})
+    large = [Case(p, verdict=c.verdict, why=c.why) for c, p in zip(cases, programs)]
+    valid = [c for c in large if c.verdict == "valid"]
+
+    def compile_one(c):
+        c.ptx, c.spec = work.ptx(c.program, opt), work.spec(c.program)
+    work.map(compile_one, valid)
+    for c, o in zip(valid, tc.run_batch(engine_command(plain), [(c.ptx, c.spec) for c in valid], work.path, "plain", configs.environment(plain)) if valid else []):
+        if o.code != tc.OK:
+            c.verdict, c.why = "invalid", f"large grid: {o.message}"
+        else:
+            c.dump, c.printed = o.dumps[0], o.printed
+    return large
+
+
 def check_host(case, work):
     """The same source through the x86 back end of clang and fibers: catches bugs that the oracle shares with nobody."""
     p = case.program
@@ -143,7 +161,7 @@ def check(cases, config, work, engine=None, verify=True):
     if config.oracle_args:
         other = tc.run_batch([tc.GWREF, *config.oracle_args], items, work.path, "ref-contract")
         expected = [(o.dumps[0] if o.dumps else None, o.printed) for o in other]
-    command, env = engine_command(config, engine), configs.environment(config)
+    command, env = engine_command(config, engine), configs.environment(config, work.path / "code-cache")
     if config.tool == "cuda":
         outcomes, verify = cuda_program.run_all(cases, work, env), False
     else:

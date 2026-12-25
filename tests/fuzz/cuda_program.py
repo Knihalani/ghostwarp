@@ -7,7 +7,7 @@ from pathlib import Path
 import toolchain as tc
 from toolchain import CompileError, Outcome
 
-GWCC = Path(os.environ.get("GWCC", tc.BUILD / "bin" / "gwcc"))
+GWCC = Path(os.environ.get("GWCC", tc.BUILD / "toolkit" / "bin" / "gwcc"))
 SPEC_LIBRARY = Path(os.environ.get("GW_SPEC_LIBRARY", tc.BUILD / "tests" / "oracle" / "libgw_spec.a"))
 FLAGS = ["-O2", "-std=c++17", "-fmad=false", "-DFUZZ_WHOLE_PROGRAM", f"-I{tc.HERE}", f"-I{tc.HERE.parent}"]
 

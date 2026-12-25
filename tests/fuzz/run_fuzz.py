@@ -23,10 +23,11 @@ import gen_liftable
 import gen_program
 import gen_sequence
 import gen_special
+import gen_tiled
 import toolchain as tc
 from reduce import Reducer, blame
 
-GENERATORS = {"program": gen_program.generate, "sequence": gen_sequence.generate, "liftable": gen_liftable.generate, "special": gen_special.generate}
+GENERATORS = {"program": gen_program.generate, "sequence": gen_sequence.generate, "liftable": gen_liftable.generate, "special": gen_special.generate, "tiled": gen_tiled.generate}
 
 
 class Session:
@@ -40,6 +41,8 @@ class Session:
     def run(self, programs, chosen_configs, opt="-O3", share=1):
         """share: the first two configurations get all programs, the others every share-th one, each another part."""
         cases = differential.prepare(programs, self.work, opt, host=not self.options.no_host)
+        if self.options.big:
+            cases = differential.enlarge(cases, [GENERATORS[self.options.gen](c.program.seed, big=True) for c in cases], self.work, opt)
         for c in cases:
             self.counts[c.verdict] += 1
             if c.verdict == "valid":
@@ -101,6 +104,7 @@ def main():
     p.add_argument("--count", type=int, default=0)
     p.add_argument("--minutes", type=float, default=0)
     p.add_argument("--configs", help="default; all, smoke[:N], or names from configs.py separated by commas; '*' at the end of a name")
+    p.add_argument("--big", action="store_true", help="for the generators sequence, liftable and tiled: larger grids, compared with the engine's own scalar code without passes")
     p.add_argument("--opt", default="-O3", help="optimisation level of clang for the PTX")
     p.add_argument("--engine", help="command that plays the engine (default: gwrun)")
     p.add_argument("--no-host", action="store_true")
@@ -115,10 +119,10 @@ def main():
     start = time.time()
 
     if options.self_check:
-        session.run(seeds("program", 0, 14) + seeds("sequence", 0, 8) + seeds("liftable", 0, 10) + seeds("special", 0, len(gen_special.TEMPLATES)) + corpus.load(), [])
+        session.run(seeds("program", 0, 14) + seeds("sequence", 0, 8) + seeds("liftable", 0, 10) + seeds("tiled", 0, 6) + seeds("special", 0, len(gen_special.TEMPLATES)) + corpus.load(), [])
     elif options.smoke:
         chosen = configs.select(options.configs or "smoke:5", seed=1)
-        session.run(seeds("program", 0, 14) + seeds("sequence", 0, 8) + seeds("liftable", 0, 10) + seeds("special", 0, len(gen_special.TEMPLATES)) + corpus.load(), chosen, share=4)
+        session.run(seeds("program", 0, 14) + seeds("sequence", 0, 8) + seeds("liftable", 0, 10) + seeds("tiled", 0, 6) + seeds("special", 0, len(gen_special.TEMPLATES)) + corpus.load(), chosen, share=4)
     elif options.corpus:
         session.run(corpus.load(), configs.select(options.configs or "default"))
     elif options.replay:

@@ -31,11 +31,11 @@ KERNELS = {
 class SequenceGenerator:
     BUFFERS = {"i32": ["I0", "I1", "I2"], "f32": ["F0", "F1", "F2"]}
 
-    def __init__(self, seed):
+    def __init__(self, seed, big=False):
         self.seed = seed
         self.rng = r = random.Random(seed * 7919 + 13)
         self.features = set()
-        self.elements = r.choice([64, 256, 1024, 4096])
+        self.elements = r.choice([64, 256, 1024, 4096]) * (64 if big else 1)
         self.width = r.choice([8, 16, 32])
         self.kernels = []        # (family, element type)
         self.items = []          # of the specification
@@ -117,7 +117,7 @@ class SequenceGenerator:
             else:
                 self.launch(kernel, a, b, n, offset, r.randrange(100), r.uniform(-1, 1), block)
         self.recycle()
-        return Program(f"sequence{self.seed}", "\n".join(source) + "\n", self.spec(), self.layout(), features=self.features)
+        return Program(f"sequence{self.seed}", "\n".join(source) + "\n", self.spec(), self.layout(), features=self.features, seed=self.seed)
 
     def iterate(self, kernel, a, b, n, offset, block):
         """The loop of a solver: many launches of one kernel, usually with the buffers swapped each time."""
@@ -157,5 +157,5 @@ class SequenceGenerator:
         return kept + ([("N0", self.size(self.freed), "u32")] if self.freed else [])
 
 
-def generate(seed):
-    return SequenceGenerator(seed).generate()
+def generate(seed, big=False):
+    return SequenceGenerator(seed, big).generate()

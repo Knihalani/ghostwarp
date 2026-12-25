@@ -51,6 +51,7 @@ class Program:
     prints: bool = False              # compare the printed lines, too
     host: bool = True                 # the host leg can run it: threads do not wait for each other without a barrier
     flush: bool = False               # compiled with flush-to-zero
+    seed: int = 0                     # generators with an option for larger grids need it to make the program again
 
     def source_with_entries(self):
         """The source for compilers other than PTX's: every kernel needs an entry through which a runner can call it, see EXPORT in cuda_shim.h."""

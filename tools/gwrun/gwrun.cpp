@@ -29,6 +29,7 @@ options:
   --sync          wait after every item
   --launch-args   pass parameters as an array of pointers (gwLaunchArgs) instead of packed
   --pad BYTES     start every buffer BYTES after the start of its allocation, and check that the bytes around it are not written
+  --counters      print at the end which counters of the engine moved: shows whether passes had anything to do
   --report        print a launch report per launch and fail if a relaxation was used that GW_CONTRACT does not allow
 )";
 
@@ -43,7 +44,7 @@ struct Failure {
 
 struct Settings {
   int repeat = 1;
-  bool sync_each = false, launch_args = false, report = false;
+  bool sync_each = false, launch_args = false, report = false, counters = false;
   size_t pad = 0;
 };
 
@@ -374,6 +375,13 @@ int run_batch(const std::string& list, const Settings& settings) {
   return 0;
 }
 
+void print_counters() {
+  for (const char* name : {"launches", "launches.inline", "launches.fused", "launches.elided", "fuse.joint_launches", "timetile.launches", "timetile.vector_launches"}) {
+    uint64_t value = 0;
+    if (gwCounterGet(name, &value) == GW_OK && value) std::fprintf(stderr, "counter %s %llu\n", name, (unsigned long long)value);
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -390,6 +398,7 @@ int main(int argc, char** argv) {
     else if (a == "--sync") settings.sync_each = true;
     else if (a == "--launch-args") settings.launch_args = true;
     else if (a == "--report") settings.report = true;
+    else if (a == "--counters") settings.counters = true;
     else if (a.starts_with("--")) bad = true;
     else files.push_back(a);
   }
@@ -398,7 +407,11 @@ int main(int argc, char** argv) {
     return gwspec::kUsage;
   }
   try {
-    if (!batch.empty()) return run_batch(batch, settings);
+    if (!batch.empty()) {
+      const int code = run_batch(batch, settings);
+      if (settings.counters) print_counters();
+      return code;
+    }
   } catch (const gwspec::SpecError& e) {
     std::fprintf(stderr, "gwrun: %s\n", e.what());
     return gwspec::kError;
@@ -406,5 +419,6 @@ int main(int argc, char** argv) {
   std::string message;
   int code = run_one({files[0], files[1], files[2], ""}, settings, &message);
   if (code) std::fprintf(stderr, "gwrun: %s\n", message.c_str());
+  if (settings.counters) print_counters();
   return code;
 }
