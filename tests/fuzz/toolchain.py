@@ -79,6 +79,7 @@ class Workspace:
 
     def __init__(self, path=None, jobs=2):
         self.path = Path(path or tempfile.mkdtemp(prefix="gwfuzz-"))
+        self.path.mkdir(parents=True, exist_ok=True)
         self.cache = Path(os.environ.get("FUZZ_CACHE") or self.path / "cache")
         self.cache.mkdir(parents=True, exist_ok=True)
         for f in self.cache.iterdir():

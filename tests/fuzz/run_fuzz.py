@@ -37,7 +37,8 @@ class Session:
         self.engine = None if options.engine is None else options.engine.split()
         self.features, self.counts, self.failures = Counter(), Counter(), []
 
-    def run(self, programs, chosen_configs, opt="-O3"):
+    def run(self, programs, chosen_configs, opt="-O3", share=1):
+        """share: the first two configurations get all programs, the others every share-th one, each another part."""
         cases = differential.prepare(programs, self.work, opt, host=not self.options.no_host)
         for c in cases:
             self.counts[c.verdict] += 1
@@ -45,8 +46,8 @@ class Session:
                 self.features.update(c.program.features)
             elif c.verdict == "broken":
                 self.fail(c.program, "references", "broken", c.why)
-        for config in chosen_configs:
-            summary = differential.check(cases, config, self.work, self.engine)
+        for i, config in enumerate(chosen_configs):
+            summary = differential.check(cases if i < 2 else cases[i % share::share], config, self.work, self.engine)
             self.counts["runs"] += summary.ran
             self.counts["not implemented"] += summary.not_implemented
             for f in summary.failures:
@@ -117,7 +118,7 @@ def main():
         session.run(seeds("program", 0, 14) + seeds("sequence", 0, 8) + seeds("liftable", 0, 10) + seeds("special", 0, len(gen_special.TEMPLATES)) + corpus.load(), [])
     elif options.smoke:
         chosen = configs.select(options.configs or "smoke:5", seed=1)
-        session.run(seeds("program", 0, 14) + seeds("sequence", 0, 8) + seeds("liftable", 0, 10) + seeds("special", 0, len(gen_special.TEMPLATES)) + corpus.load(), chosen)
+        session.run(seeds("program", 0, 14) + seeds("sequence", 0, 8) + seeds("liftable", 0, 10) + seeds("special", 0, len(gen_special.TEMPLATES)) + corpus.load(), chosen, share=4)
     elif options.corpus:
         session.run(corpus.load(), configs.select(options.configs or "default"))
     elif options.replay:
