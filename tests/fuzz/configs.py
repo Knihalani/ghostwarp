@@ -18,6 +18,7 @@ class Config:
     ordered_ok: bool = True                    # may run programs whose threads wait for each other
     oracle_args: tuple = ()                    # options of gwref that give the result this configuration has to match
     flush: bool = False                        # compare subnormal numbers as zero
+    integers_only: bool = False                # only programs without floating point
     tool: str = "gwrun"                        # or "cuda": a CUDA program of its own, see cuda_program.py; or "frontend": ptx_leg.cpp
     prints_ok: bool = True                     # what programs print arrives
 
@@ -53,7 +54,8 @@ def matrix():
     c += [Config("cuda", tool="cuda"),
           Config("frontend=interp", args=["--interp"], tool="frontend", prints_ok=False),
           Config("frontend=lower", args=["--lower"], tool="frontend", prints_ok=False, ordered_ok=False)]
-    c += [Config("contract=ftz", {"GW_CONTRACT": "ftz"}, oracle_args=("--ftz",), flush=True)]
+    c += [Config("contract=ftz", {"GW_CONTRACT": "ftz"}, oracle_args=("--ftz",), flush=True),
+          Config("contract=all", {"GW_CONTRACT": "all"}, integers_only=True)]  # permits other floating-point results, never other integers
     return c
 
 

@@ -1,4 +1,5 @@
 """Judges programs: is a program valid, and does the engine do what the oracle says?"""
+import re
 from collections import Counter
 from dataclasses import dataclass, field
 
@@ -131,6 +132,8 @@ def check(cases, config, work, engine=None, verify=True):
     cases = [c for c in cases if c.verdict == "valid"]
     if config.oracle_args or not config.ordered_ok:
         cases = [c for c in cases if not c.program.ordered]
+    if config.integers_only:
+        cases = [c for c in cases if not re.search(r"\.b?f(16|32|64)\b", c.ptx.read_text())]
     if config.tool == "cuda":
         cases = [c for c in cases if cuda_program.possible(c.program)]
     if not cases:
