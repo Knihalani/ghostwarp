@@ -31,6 +31,10 @@ struct KernelRecord {
   double seen_ns = 0;                            // time of all its launches that were not lifted
   int asked = 0;                                 // signatures that were looked at
   std::atomic<int> useful{0}, useless{0};        // and gave something, or nothing
+  // Kernels that gave nothing so often, and never anything, are left alone. A program that passes the number of the frame has a new signature with every launch, and
+  // all of them would be analysed: a compile thread that is always busy, and a queue that grows until the process ends.
+  static constexpr int kMostUseless = 8;
+  bool hopeless() const { return !useful.load(std::memory_order_relaxed) && useless.load(std::memory_order_relaxed) >= kMostUseless; }
 };
 // What is known about a signature.
 struct Entry {
@@ -85,7 +89,8 @@ void resolve_later(std::unique_ptr<Request> request) {
   g_waiting.fetch_add(1, std::memory_order_relaxed);
   jit::Engine::get().submit_background([r = std::shared_ptr<Request>(std::move(request))] {
     g_waiting.fetch_sub(1, std::memory_order_relaxed);
-    resolve(*r);
+    if (r->entry->kernel->hopeless()) r->entry->state.store(Entry::Refused, std::memory_order_release);
+    else resolve(*r);
   });
 }
 
@@ -180,10 +185,8 @@ class LiftPass final : public planner::Pass {
   // Lifting takes a few milliseconds: at most 5% of what it saves for launches that take this long.
   static constexpr double kWorthWaitingNs = 1e8;
   static constexpr size_t kMostEntries = 4096;
-  // Kernels that gave nothing so often are left alone. A program that passes the number of the frame has a new signature with every launch, and all of them would
-  // be analysed: a compile thread that is always busy, and a queue that grows until the process ends.
-  static constexpr int kMostUseless = 4, kMostUselessLong = 8;  // the second for launches that are worth a look on their own
-  static constexpr int kMostWaiting = 8;                        // requests at a time; others have to ask again
+  static constexpr int kMostUseless = 4;       // of a kernel whose launches are not worth a look on their own
+  static constexpr int kMostWaiting = 512;     // requests at a time; others have to ask again. Enough for all steps of a sorting network, each of which is one
   // Launches of a LaunchLoop that are looked at in one window: enough for a sorting network of 2^21 keys.
   static constexpr uint64_t kMostExpanded = 256;
   static constexpr double kWorthExpandingNs = 1e5;
@@ -229,8 +232,7 @@ class LiftPass final : public planner::Pass {
       kernel->seen_ns += plain_ns;
       // A kernel may do its work in many short launches with different arguments, like a sorting network.
       const double worth_asking_ns = kernel->useful.load(std::memory_order_relaxed) ? kWorthLiftingNs / 5 : kWorthLiftingNs;
-      const int useless = kernel->useful.load(std::memory_order_relaxed) ? 0 : kernel->useless.load(std::memory_order_relaxed);
-      const bool worth_it = config().check || (plain_ns * double(history.runs + 1) >= kWorthLiftingNs && useless < kMostUselessLong) ||
+      const bool worth_it = config().check || (plain_ns * double(history.runs + 1) >= kWorthLiftingNs && !kernel->hopeless()) ||
                             (kernel->seen_ns >= worth_asking_ns * (kernel->asked + 1) && kernel->useless.load(std::memory_order_relaxed) < kMostUseless);
       if (!worth_it || (!config().check && g_waiting.load(std::memory_order_relaxed) >= kMostWaiting)) return false;
       kernel->asked++;

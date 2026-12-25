@@ -235,6 +235,24 @@ TEST_F(SortNetworks, Integers) {
   std::sort(expected.begin(), expected.end());
   EXPECT_TRUE(settles(values, expected, [&](const Buffer<int>& keys) { network("textbook", keys, kKeys); }));
 }
+// All 210 steps of a network are launches of their own kind, and it is replaced when the last one is understood. A limit on how many may wait for that at a time once
+// made it take dozens of sorts.
+TEST_F(SortNetworks, LargeNetworksAreReplacedSoon) {
+  const int n = 1 << 20;
+  const std::vector<int> values = random_keys<int>(n, 4);
+  std::vector<int> expected = values;
+  std::sort(expected.begin(), expected.end());
+  std::string last;
+  for (int i = 0; i < 6; i++) {
+    const Buffer<int> keys(values);
+    network("textbook", keys, n);
+    ASSERT_EQ(gwDeviceSync(), GW_OK);
+    last = last_backend();
+    if (i < 4) gwQuiesce();
+    EXPECT_EQ(keys.host(), expected);
+  }
+  EXPECT_EQ(last, "lifted");
+}
 TEST_F(SortNetworks, MirroredAndOneWay) {
   const std::vector<long long> values = random_keys<long long>(kKeys, 2);
   std::vector<long long> expected = values;
