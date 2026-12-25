@@ -1,4 +1,4 @@
-// Stub. Prototype: scratchpad moonshot-warp-reform/src/warpc.
+// Stub: proposes nothing. docs/research/warp-reform.md describes the prototype.
 #include "reform/reform.h"
 
 #include <llvm/IR/Module.h>

@@ -173,6 +173,42 @@ TEST_F(Fires, CompiledCodeOnAtomics) {
   EXPECT_EQ(bins.read(), want);
 }
 
+// Few instructions, but many trips: the interpreter used to bid as if every loop ran once, won, and kept kernels like this one for good.
+TEST_F(Fires, CompiledCodeOnLongLoops) {
+  Program p(Program::Text{R"(.version 7.0
+.target sm_70
+.address_size 64
+.visible .entry stir(.param .u64 py, .param .u32 pn)
+{
+  .reg .u64 %d<4>; .reg .u32 %r<8>; .reg .pred %p<2>;
+  ld.param.u64 %d0, [py]; ld.param.u32 %r0, [pn];
+  cvta.to.global.u64 %d0, %d0;
+  mov.u32 %r1, %tid.x; add.u32 %r2, %r1, 1; mov.u32 %r3, 0;
+loop:
+  shl.b32 %r4, %r2, 13; xor.b32 %r2, %r2, %r4;
+  shr.u32 %r4, %r2, 17; xor.b32 %r2, %r2, %r4;
+  shl.b32 %r4, %r2, 5; xor.b32 %r2, %r2, %r4;
+  add.u32 %r3, %r3, 1;
+  setp.lt.u32 %p1, %r3, %r0;
+  @%p1 bra loop;
+  mul.wide.u32 %d1, %r1, 4; add.s64 %d2, %d0, %d1;
+  st.global.u32 [%d2], %r2;
+  ret;
+}
+)"});
+  constexpr unsigned threads = 256, trips = 50000;
+  Buffer<unsigned> y{std::vector<unsigned>(threads)};
+  launch(p["stir"], {1, 1, 1}, {threads, 1, 1}, y.p, trips);
+  EXPECT_STRNE(last_report().backend, "interp");
+  std::vector<unsigned> want(threads);
+  for (unsigned i = 0; i < threads; i++) {
+    unsigned x = i + 1;
+    for (unsigned k = 0; k < trips; k++) x ^= x << 13, x ^= x >> 17, x ^= x << 5;
+    want[i] = x;
+  }
+  EXPECT_EQ(y.read(), want);
+}
+
 // ---- the planner's passes ----------------------------------------------------------------------------------------------------
 
 TEST_F(Fires, LiftingOnTripleLoopMatmul) {

@@ -1,4 +1,4 @@
-// Stub. Prototypes: scratchpad moonshot-llm-overdrive/src/engine.cpp, python-apps/llm/gwllm.cpp.
+// Stub: every call returns "not implemented". docs/research/llm-overdrive.md describes the prototype.
 #include "ghostwarp/llm.h"
 
 #include "base/status.h"

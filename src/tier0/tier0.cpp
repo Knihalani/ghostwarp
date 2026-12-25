@@ -1,4 +1,4 @@
-// Stub. Prototype: scratchpad jit-ownir/src/tier0.cpp (known miscompiles: phi parallel copies).
+// Stub: proposes nothing.
 #include "tier0/tier0.h"
 
 #include <llvm/IR/Module.h>

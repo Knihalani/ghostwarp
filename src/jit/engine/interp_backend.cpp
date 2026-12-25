@@ -3,6 +3,7 @@
 
 #include "interp/interp.h"
 #include "jit/engine/impl.h"
+#include "vec/choose.h"
 
 namespace gw::jit {
 
@@ -28,12 +29,13 @@ void blocks_entry(const GwLaunch* launch, WorkerCtx* ctx, uint64_t begin, uint64
 class InterpBackend final : public Backend {
  public:
   BackendId id() const override { return BackendId::Interp; }
-  std::vector<Proposal> propose(const KernelInfo&, const analysis::KernelSummary& s, const GwLaunch&, std::span<const Range>, uint32_t entries,
-                                uint32_t) const override {
+  std::vector<Proposal> propose(const KernelInfo& info, const analysis::KernelSummary& s, const GwLaunch& launch, std::span<const Range> globals,
+                                uint32_t entries, uint32_t) const override {
     if (entries & ~uint32_t(kBlocks | kBox | kInline)) return {};
     Proposal p;
     p.spec.backend = BackendId::Interp;
-    p.cost = 100.0 * std::max(1u, s.instructions);
+    // Counted with the trips of the loops, as the other back ends do: without them a kernel with a long loop looks cheap here and never leaves the interpreter.
+    p.cost = 100.0 * vec::instructions_per_thread(info, s, launch, globals);
     p.compile_us = 1;
     return {p};
   }

@@ -1,4 +1,5 @@
-// choose.h - which tiles are worth trying for a kernel, from its summary alone. Private to vec.
+// choose.h - which tiles are worth trying for a kernel, from its summary alone. Private to vec, except that the interpreter's bid (src/jit/engine)
+// uses instructions_per_thread().
 #pragma once
 #include <vector>
 

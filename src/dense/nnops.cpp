@@ -1,4 +1,4 @@
-// Stub: scalar libm versions. Correct and slow, so that callers can be tested. Prototype: scratchpad dense/nnops.h.
+// Stub: scalar libm versions. Correct and slow, so that callers can be tested.
 #include <algorithm>
 #include <cmath>
 #include <cstring>

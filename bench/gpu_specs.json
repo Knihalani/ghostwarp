@@ -77,7 +77,7 @@
      "tdp": {"v": 700, "kind": "spec", "source": "https://www.nvidia.com/en-us/data-center/h100/"}}
   ],
   "cpu_reference": {
-    "id": "spr4", "name": "4 vCPU Intel Emerald Rapids VM (this machine)", "kind": "measured here by the coordinator, re-measure with bench/bin/peaks",
+    "id": "spr4", "name": "4 vCPU Intel Emerald Rapids VM (this machine)", "kind": "measured on this machine, re-measure with bench/bin/peaks",
     "fp32": 0.72, "bf16": 10.3, "int8": 23.5, "mem_bw_read": 58, "mem_bw_nt_triad": 68, "l3_bw": 125,
     "note": "No power number: the VM exposes no RAPL (/sys/class/powercap is absent), so no performance-per-watt claim is possible."
   }

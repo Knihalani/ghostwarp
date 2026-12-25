@@ -28,4 +28,3 @@ needs. The engine then gives up on that compilation and says so.
 `examples/` holds programs that check their own results. They run as tests: `ctest -L cuda`. `tests/programs` has larger ones, whose results are
 compared with the same source compiled as plain C++: `ctest -L programs`.
 
-Owned by module cuda.
