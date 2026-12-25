@@ -42,10 +42,6 @@ Not there yet. The interfaces exist and answer "not implemented", or propose not
 
 Different from the design:
 
-- **The interpreter can win by mistake.** Back ends bid with an expected run time (section 4). The interpreter's bid is 100 ns per static instruction and ignores how often loops run
-  (`src/jit/engine/interp_backend.cpp`), while `wfv` counts trips. Probably that is why some kernels with long loops stay in the interpreter and no vector code is
-  requested; no fix has been tried. `GW_BACKEND=wfv`
-  avoids it.
 - **A launch that finds the log empty and has no company is run at once, and no pass sees it** (`Device::Impl::launch` in `src/runtime/device.cpp`, `run_now` in section 9). `lift` would often replace even a
   single launch, but it is not asked. So "launch, sync, launch, sync" runs the kernel as written. With reports or tracing switched on every launch goes through the planner, which means that **reports change what
   runs**: do not conclude from a report what a program does without them. `bench/headline.py` reads the counters of the timed run instead.
@@ -353,7 +349,7 @@ Inside the engine: `Expected<T>` and `gwResult`; no exceptions across modules or
 
 ## 13. Environment
 
-All variables are declared, parsed and documented in `src/base/env.h`; nothing else reads `GW_*`.
+All variables are declared, parsed and documented in `src/base/env.h`. Outside it only debugging aids are read: `GW_GWCC` (NVRTC), `GW_VEC_DUMP` and `GW_VEC_GUARD_COST` (module vec).
 
 - Execution: `GW_THREADS GW_SPIN_US GW_PIN GW_EAGER GW_LAZY_SYNC GW_DEVICES`
 - Accuracy: `GW_CONTRACT` (denormals: `GW_CONTRACT=ftz`)

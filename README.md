@@ -5,10 +5,12 @@ processor, and runs them behind the usual CUDA calls. No GPU and no NVIDIA softw
 
 What to expect, in short:
 
-- It runs ordinary CUDA programs correctly. The tests hold about 100 kernels in the style of tutorials, Rodinia, PolyBench and SHOC. Without fused multiply-add
+- It runs the ordinary CUDA programs of its tests correctly. They hold about 100 kernels in the style of tutorials, Rodinia, PolyBench and SHOC. Without fused multiply-add
   they give the same bits as the same source compiled as plain C++, except after functions such as `exp`; with it they stay within stated tolerances.
-- On six of the seven programs measured on both, it is 4 to 49 times faster by default than pocl, a common way to run GPU kernels on a CPU.
-- **In this release some kernels are very slow by default**, a naive matrix product among them. See [Known problems](#known-problems) for the two settings that avoid it.
+- On the seven programs measured on both, it is 4 to 64 times faster by default than pocl, a common way to run GPU kernels on a CPU. One of them, the sort (50 times), is
+  replaced by a library algorithm.
+- Tuned CPU code and good libraries are faster on most of the programs measured, often 2 to 20 times. **A program that waits after every launch gets its kernels as written**, which is
+  190 times slower than tuned code for a histogram with global atomics. See [Known problems](#known-problems) for the setting that avoids it.
 - A real GPU is faster on most compute-heavy programs. Nothing here was compared with one.
 
 ## Build
@@ -22,7 +24,8 @@ cmake --build --preset release
 ctest --preset release
 ```
 
-The build took 4 minutes on 4 cores, and the full test run takes several more. A part of it: `ctest --preset release -L cuda` (labels: `cuda`, `programs`, `python`, `vec`, `dense`, ...).
+The build takes about 17 minutes of processor time, 6 to 7 minutes with the 3 jobs of the preset. The full test run took 4 to 5 minutes. Of 917 tests, 899 passed, none failed, 13 were
+skipped (three are about parts that are stubs, nine need two threads and are skipped in a second run with one, one needs perf events), and 5 are timing programs that run by hand only. A part of it: `ctest --preset release -L cuda` (labels: `cuda`, `programs`, `python`, `vec`, `dense`, ...).
 
 ## A CUDA program
 
@@ -60,7 +63,7 @@ build/release/toolkit/bin/gwcc saxpy.cu -o saxpy && ./saxpy
 ```
 
 prints `y[0] = 1, y[999] = 1999, no error`. `gwcc` accepts nvcc's usual options and is also installed under the names `nvcc`, `ptxas` and `fatbinary`.
-`toolkit/examples` has 13 programs that check their own results. CMake projects and installation: [toolkit/README.md](toolkit/README.md).
+`toolkit/examples` has 12 programs that check their own results. CMake projects and installation: [toolkit/README.md](toolkit/README.md).
 
 ## A Python program
 
@@ -94,29 +97,29 @@ Every result was checked. `*` marks programs where ghostwarp replaced the kernel
 
 | program | ghostwarp, default | with both settings below | pocl | tuned OpenMP | best library | default against the best of these |
 |---|---|---|---|---|---|---|
-| Jacobi stencil, 4096², 100 launches | **91.1 ms** | | 872 ms | 122 ms (tiled in time by hand) | | **1.34x faster** |
-| bitonic sort, 2^20 integers `*` | **2.23 ms** | | 110 ms | 5.66 ms | NumPy 3.82 ms (1 thread) | **1.7x faster** |
-| one empty launch and a sync | **36.5 ns** | | 583 ns | | | **16x faster** |
-| one launch of 256 threads and a sync | **507 ns** | | 826 ns | | | **1.6x faster** |
-| 1000 empty launches, one sync, each | 530 ns | | 563 ns | | | equal |
-| Mandelbrot, 1920x1080, fp64 | 37.3 ms | 29.2 ms | 379 ms | 31.3 ms | | 1.2x slower, ranges overlap |
-| n-body, 16384 bodies | 31.5 ms | 19.3 ms `*` with `GW_CONTRACT=all` | 169 ms | 15.3 ms | | 2.1x slower |
-| scan, 2^24 integers | 7.18 ms | 44 ms, unstable | | 1.82 ms | TBB 2.44 ms | 3.9x slower |
-| scan, 2^18 integers | 169 us | | | 13.3 us | TBB 42.8 us | 13x slower |
-| histogram, shared memory, 64 MiB | 30.1 ms | | 129 ms | 6.04 ms | | 5.0x slower |
-| matrix product with shared tiles, n=1024 | 18.2 ms | | | 4.48 ms | OpenBLAS 3.57 ms | 5.1x slower |
-| 1000 launches of 256 threads, one sync, each | 16.3 us | | 799 ns | | | 20x slower |
-| DFT from the definition, n=8192 | 26.0 ms | 12.1 ms; 41.9 us `*` with `GW_CONTRACT=spectral` | 792 ms | 7.30 ms | FFTW 49.3 us | 530x slower |
-| reduction, 2^26 integers | 1.02 s | 29.4 ms | | 5.45 ms | TBB 6.61 ms | **187x slower** |
-| histogram, global atomics, 64 MiB | 1.18 s | 6.95 ms `*` | | 6.04 ms | | **196x slower** |
-| matrix product, naive, n=512 | 918 ms | 0.763 ms `*` | 40.6 ms | 0.536 ms | oneDNN 0.435 ms | **2100x slower** |
-| matrix product, naive, n=1024 | 8.84 s (one run) | 4.36 ms `*` | 652 ms | 4.48 ms | OpenBLAS 3.57 ms | **2500x slower** |
+| bitonic sort, 2^20 integers `*` | **2.16 ms** | | 108 ms | 5.73 ms | NumPy 3.85 ms (1 thread) | **1.8x faster** |
+| Jacobi stencil, 4096², 100 launches | **88.7 ms** | | 891 ms | 123 ms (tiled in time by hand) | none tried | **1.4x faster** |
+| one empty launch and a sync | **37 ns** | | 593 ns | | | **16x faster** |
+| one launch of 256 threads and a sync | **521 ns** | | 833 ns | | | **1.6x faster** |
+| 1000 empty launches, one sync, each | 532 ns | | 549 ns | | | equal |
+| Mandelbrot, 1920x1080, fp64 | 30.8 ms | | 376 ms | 31.3 ms | | equal, ranges overlap |
+| n-body, 16384 bodies | 31.7 ms | 19.2 ms `*` with `GW_CONTRACT=all` | 169 ms | 15.4 ms | | 2.1x slower |
+| scan, 2^24 integers | 6.69 ms | 6.73 ms, 43.5 ms in one round | | 1.84 ms | TBB 2.31 ms | 3.6x slower |
+| scan, 2^18 integers | 151 us, 487 us in one round | | | 13.9 us | TBB 42.9 us | 11x slower |
+| histogram, shared memory, 64 MiB | 29.7 ms | | 130 ms | 5.99 ms | | 5.0x slower |
+| matrix product with shared tiles, n=1024 | 18.3 ms | | | 4.45 ms | OpenBLAS 3.67 ms | 5.0x slower |
+| reduction, 2^26 integers | 29.2 ms | | | 5.02 ms | TBB 5.77 ms | 5.8x slower |
+| matrix product, naive, n=1024 | 62.8 ms (one round) | 4.40 ms `*` | 659 ms | 4.45 ms | OpenBLAS 3.67 ms | 17x slower |
+| matrix product, naive, n=512 | 9.00 ms | 0.784 ms `*` | 41.3 ms | 0.533 ms | oneDNN 0.449 ms | 20x slower |
+| 1000 launches of 256 threads, one sync, each | 16.7 us | | 799 ns | | | 21x slower |
+| histogram, global atomics, 64 MiB | 1.16 s | 6.90 ms `*` | | 5.99 ms | | **190x slower** |
+| DFT from the definition, n=8192 | 12.4 ms | 43.0 us `*` with `GW_CONTRACT=spectral` | 788 ms | 7.39 ms | FFTW 49.2 us (1 thread) | **250x slower** |
 
 The settings are `GW_BACKEND=wfv GW_PROFILE=1`, always measured together. An empty cell in their column means that they make no clear difference (for the launch rows:
-not measured), elsewhere that there is no such competitor or it was not measured. The first run in a new process also pays for compiling the kernel: 2.25 ms in all for the empty one, 233 ms for
-Jacobi, 171 ms for the sort, 3.24 s for the DFT with default settings.
+not measured), elsewhere that there is no such competitor or it was not measured. No stencil compiler was tried for the Jacobi loop. The first run in a new process also pays for
+compiling the kernel: 2.22 ms in all for the empty one, 242 ms for Jacobi, 171 ms for the sort, 249 ms for the naive matrix product with n=512.
 
-To reproduce the table (about 12 minutes; needs OpenBLAS, oneDNN, FFTW, TBB and OpenCL with pocl):
+To reproduce the table (about 9 minutes; needs OpenBLAS, oneDNN, FFTW, TBB and OpenCL with pocl):
 
 ```
 tools/cpu-lock shared cmake --build --preset release
@@ -130,20 +133,21 @@ The raw numbers are in `bench/results/headline.json`: `python3 bench/headline.py
 
 ghostwarp is **not** 1000 times faster than every alternative, and it cannot be. Where a good library already does the minimum work, nothing is left to remove: every
 product of a matrix multiplication has to be formed, every key of a sort has to be read and moved, and OpenBLAS, FFTW or a good sort already do that near the
-speed of the hardware. With the better of the two settings, the whole programs above run between 1.7x faster and 13x slower than their best competitor.
+speed of the hardware. With the better of the two columns, the whole programs above run between 1.8x faster and 11x slower than their best competitor.
 
 Very large factors are real in one situation: **against something that runs the same launches one by one as written**, when the program asks for far more work than its
 result needs. They come from removed work, never from faster arithmetic, and whoever calls the right library gets the same speed.
 
 | program | factor | against | why |
 |---|---|---|---|
-| DFT from the definition, n=8192, `GW_CONTRACT=spectral` | about 19,000x | pocl running the kernel | n² sums become an FFT. Against FFTW: about equal |
+| DFT from the definition, n=8192, `GW_CONTRACT=spectral` | about 18,000x | pocl running the kernel | n² sums become an FFT. Against FFTW: about equal |
 | naive matrix product, n=1024, with the two settings | 150x | pocl running the kernel | three loops become a blocked product. Against OpenBLAS: 1.2x slower |
-| bitonic sort, 2^20 | 49x | pocl running the 210 launches | the network is recognised and replaced by a sort |
+| bitonic sort, 2^20 | 50x | pocl running the 210 launches | the network is recognised and replaced by a sort |
 
 [docs/research/thousandx.md](docs/research/thousandx.md) summarises a survey of 55 kinds of programs: where a factor of 1000 exists, against what, and where it cannot.
 
-No GPU was run. Bounds computed from data sheets (printed by `headline.py --table`) put current GPUs well ahead on matrix products, n-body, Mandelbrot and histograms.
+No GPU was run. Bounds computed from data sheets (printed by `headline.py --table`) let current GPUs run every program of the table except tiny launches faster than
+ghostwarp does by default. Only the smallest GPU of the list, a GTX 1650, is held to more time than ghostwarp needs for the Jacobi loop and the sort.
 
 ## How it works
 
@@ -182,10 +186,9 @@ Launch reports (`GW_PROFILE=1`) say which of these a launch really used, and cou
 
 ## Known problems
 
-- **Some kernels with long loops stay in the interpreter**, 35 to 2000 times slower than with the two settings of the table. Seen with the naive matrix product and the
-  reduction. Probable cause: the time estimate for the interpreter ignores how often loops run. `GW_BACKEND=wfv` avoids it.
 - **A launch that finds the machine idle starts at once and skips the planner.** So a program that waits after every launch does not get the library replacements of
-  `lift`. Seen with the global-atomics histogram and the matrix product. `GW_PROFILE=1` avoids it, because reports send every launch through the planner.
+  `lift`. Seen with the global-atomics histogram (170 times slower than with them) and the naive matrix product (11 to 14 times). `GW_PROFILE=1` avoids it, because reports send every
+  launch through the planner.
 - Many small dependent launches in a row cost more than the same launches with a sync after each.
 - `dlclose` of a library with CUDA code can stall for about 50 seconds if its launches are pending and not compiled yet. Call `cudaDeviceSynchronize` first.
 - `GW_CHECK=1` stops a correct program that copies structs with padding, because it compares the padding bytes too.
@@ -210,7 +213,8 @@ Missing runtime calls return `cudaErrorNotSupported` and name themselves on stde
   Lower instruction sets were tested only by restricting them (`GW_ISA=avx2`) on the machine above. No AMD processor and no larger machine was tried.
 - **System:** Linux only. All devices reported with `GW_DEVICES` share one pool and one memory.
 - **Memory:** device memory is ordinary RAM, at most 75 % of it (`GW_MEM_LIMIT`).
-- Compiled code is cached in `~/.cache/ghostwarp` (`GW_CACHE=off` disables it). All environment variables are listed in `src/base/env.h`.
+- Compiled code is cached in `~/.cache/ghostwarp` (`GW_CACHE=off` disables it). The environment variables are listed in `src/base/env.h`; three more, for
+  debugging, are read elsewhere (`GW_GWCC`, `GW_VEC_DUMP`, `GW_VEC_GUARD_COST`).
 
 ## License
 

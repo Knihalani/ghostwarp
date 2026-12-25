@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The headline table: programs from toolkit/examples, compiled with gwcc and run through the whole engine, against tuned CPU code, pocl and the best libraries.
 
-    headline.py -o results/headline.json     builds everything, checks every result, measures and writes the raw numbers; about 12 minutes
+    headline.py -o results/headline.json     builds everything, checks every result, measures and writes the raw numbers; about 9 minutes
     headline.py --table results/headline.json   prints the table of an earlier run
     headline.py -o r.json --only matmul,sort --rounds 3
 
@@ -24,8 +24,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 SOURCES = os.path.join(HERE, "headline")
 
-# Two settings that a user can make. By default the engine keeps some kernels with long loops in its interpreter, and a launch that finds the machine idle starts at
-# once, without any planner pass (library calls instead of loops, for example). GW_BACKEND=wfv forbids the first, GW_PROFILE=1 the second.
+# Two settings that a user can make. By default a kernel may run on any back end, and a launch that finds the machine idle starts at once, without any planner
+# pass (library calls instead of loops, for example). GW_BACKEND=wfv allows vector code only, GW_PROFILE=1 sends every launch through the planner.
 SETTINGS = "GW_BACKEND=wfv;GW_PROFILE=1"
 
 
