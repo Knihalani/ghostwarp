@@ -2,7 +2,8 @@
 
 ghostwarp runs GPU programs (PTX, CUDA C++, Python kernels) on x86-64 CPUs. This document and the frozen headers are the contract between
 modules. Where they disagree, the header wins and the disagreement is a bug to report. Numbers marked [P] were measured with prototypes, numbers marked [R] by
-reviewers of this design, all on one 4-vCPU Emerald Rapids VM. They explain decisions; they are not claims about this code.
+reviewers of this design, all on one 4-vCPU Emerald Rapids VM. They explain decisions; they are not claims about this code. Measurements of the engine are in the README.
+Section 1a lists what of this design the current release does not contain or does differently.
 
 ## 1. The idea
 
@@ -24,27 +25,61 @@ Four rules follow.
 3. **One of each.** One kernel IR, one thread pool, one operation log, one ledger, one plan cache, one contract mask, one environment table.
 4. **Skipped work is not throughput.** `threads_skipped` is counted and reported separately, always.
 
+## 1a. State of this release
+
+Not there yet. The interfaces exist and answer "not implemented", or propose nothing:
+
+| part | state |
+|---|---|
+| `reform`, warp re-formation | stub; kernels with varying trip counts run masked in `wfv` |
+| `tier0`, the millisecond tier | stub; a first launch waits for `wfv`, `scalar` or the interpreter |
+| `llm.h` | stub |
+| `dense.h` beyond single products | `gemm_batch`, `linear_*`, `conv2d`, `attention`, `kv_append` and weight packing return NOT_IMPLEMENTED; activations and norms are slow scalar code; `strassen_levels` is ignored |
+| passes `reuse` and `prune` (section 10) | do not exist |
+| FFT and matrix powers in `time-tile` | do not exist: the pass is always exact |
+| `algebraic` | moving sums and similar in `lift`; no Strassen, no matrix powers |
+| `tolerance` | n-body sums with approximate reciprocal square roots; no far field |
+
+Different from the design:
+
+- **The interpreter can win by mistake.** Back ends bid with an expected run time (section 4). The interpreter's bid is 100 ns per static instruction and ignores how often loops run
+  (`src/jit/engine/interp_backend.cpp`), while `wfv` counts trips. Probably that is why some kernels with long loops stay in the interpreter and no vector code is
+  requested; no fix has been tried. `GW_BACKEND=wfv`
+  avoids it.
+- **A launch that finds the log empty and has no company is run at once, and no pass sees it** (`Device::Impl::launch` in `src/runtime/device.cpp`, `run_now` in section 9). `lift` would often replace even a
+  single launch, but it is not asked. So "launch, sync, launch, sync" runs the kernel as written. With reports or tracing switched on every launch goes through the planner, which means that **reports change what
+  runs**: do not conclude from a report what a program does without them. `bench/headline.py` reads the counters of the timed run instead.
+- **FP32_FAITHFUL_INT8 does not add outliers in fp64**, although the comment in `dense.h` says so. Blocks with outliers are computed with fp32 multiply-adds, and data with many of them goes to the bf16 route.
+- **`lift` asks `dense` only for EXACT products.** The bits `fp32faithful` and `bf16` have no effect on CUDA programs.
+- **`aot`, `osbypass` and `fft` stand alone.** gwcc does not embed precompiled images, the runtime does not use the memory routines of `osbypass`, and `prim` has its own FFT. They are built and tested, but no program
+  uses them unless it links them itself.
+- **The tuner does not rank the variants of very short launches well**; on a small scan it often settled on a slower one. The likely cause, not proved: chunks under about 2 us are not timed.
+
 ## 2. Modules and ownership
 
-Twelve modules. A team edits only its own directories. Each directory has its own `CMakeLists.txt` with an explicit source list.
+Sixteen modules. A team edits only its own directories. Each directory has its own `CMakeLists.txt` with an explicit source list.
 
 | module | directories | provides | links |
 |---|---|---|---|
 | **ptx** | `src/ptx` `src/interp` | PTX parser, linker, lowering to canonical IR; fallback interpreter | base, mathlib, runtime |
 | **vec** | `src/vec` | `wfv` whole-function vectoriser (shapes, divergence, tiles, barriers, warp ops, atomics) and `scalar` back end | analysis, mathlib, canonical |
-| **reform** | `src/reform` `src/tier0` | warp re-formation back end; asmjit millisecond tier | analysis, mathlib, canonical |
+| **reform** | `src/reform` `src/tier0` | warp re-formation back end; asmjit millisecond tier (both stubs) | analysis, mathlib, canonical |
 | **jit** | `src/jit` | canonicalisation, programs, kernels, plans, code cache, background compiles, tuner | ptx, interp, analysis, vec, reform, tier0, mathlib, runtime |
 | **analysis** | `src/analysis` `src/lift` | footprints, cost, loop facts; the `lift` pass (algorithm recognition) | jit*, planner core*, dense*, prim* (*only `lift`) |
 | **runtime** | `src/runtime` `src/api` | pool, arena, ledger, log, streams, events, faults, fast path, reports; C API glue | base (`api` links planner, jit) |
 | **planner** | `src/planner` `src/timetile` | graph, pass manager, executor, launch-loop strategies, fusion, placement; the `time-tile` pass | jit, runtime, analysis |
-| **dense** | `src/dense` | GEMM tiers and contracts, linear, conv, attention, activations | runtime |
+| **dense** | `src/dense` | GEMM tiers and contracts, activations; linear, conv, attention later | runtime, asmkern |
+| **asmkern** | `src/asmkern` | kernels in generated assembly, with the generator | base |
 | **mathprim** | `src/mathlib` `src/prim` | math functions for generated code; sort, scan, FFT, sparse, RNG ... | runtime |
 | **cuda** | `src/cuda` `toolkit` | libcudart, libcuda, libnvrtc, gwcc, CUDA headers | public C API only |
-| **python** | `python` `src/llm` | Python package, kernel decorator, lazy arrays; LLM engine | public C API; dense, runtime |
+| **python** | `python` `src/llm` | Python package: arrays, `@gw.kernel`, PTX and inline CUDA; LLM engine (stub) | public C API; dense, runtime |
 | **verify** | `tests/oracle` `tests/fuzz` `tools/gwrun` `bench` | independent oracle, generators, differential driver, benchmark suite | public C API only |
+| **fft** | `src/fft` | FFT with machine code generated at plan time; a library with cuFFT's interface | runtime; public C API |
+| **aot** | `src/aot` | kernels compiled ahead of time (`gwaot`), mappable code cache, launch profiles, a compiler as a separate program | jit, ptx, vec, runtime |
+| **osbypass** | `src/osbypass` | fills, a large-block heap, dirty-page tracking, file loading; `libgwhost` replaces malloc | none |
 
-`src/base`, `include/ghostwarp/ghostwarp.hpp`, `cmake/`, `CMakeLists.txt`, `CMakePresets.json`, `tests/support` and this document belong to the integrator.
-Later planner passes go to `src/passes/<name>` (library `gw_pass_<name>`), one team each.
+`src/base`, `include/ghostwarp/ghostwarp.hpp`, `cmake/`, `CMakeLists.txt`, `CMakePresets.json`, `tests/support`, `tests/integration`, `tests/programs` and `docs` belong to the integrator.
+The directories `asmkern`, `aot`, `fft` and `osbypass` are optional: removing one removes the feature. Later planner passes go to `src/passes/<name>` (library `gw_pass_<name>`), one team each.
 
 Link order (no cycles): base → runtime, mathlib, ptx, analysis, canonical → interp, dense, prim, vec, reform, tier0 → jit → plancore → lift, timetile →
 planner → api. Two libraries exist only to keep it acyclic: `gw_canonical` (in `src/jit`) and `gw_plancore` (in `src/planner`). The runtime never links
@@ -117,9 +152,9 @@ The contract bits that change code (`reassoc`, `approx`, `ftz`) are part of the 
 |---|---|---|
 | inline entry (`fastpath.h`) | nanoseconds, compiled already | tiny launches of a known plan |
 | disk cache hit | object load | kernel seen by an earlier process |
-| `tier0` (asmjit) | ~1 ms [P: 0.2-3 ms per kernel] | first launch, supported constructs |
+| `tier0` (asmjit), not in this release | ~1 ms [P: 0.2-3 ms per kernel] | first launch, supported constructs |
 | `wfv` effort 0-1, then 2-3 | tens of ms | first launch if tier 0 refuses; then background |
-| `reform` | tens of ms | kernels with varying-trip loops; raced against masking |
+| `reform`, not in this release | tens of ms | kernels with varying-trip loops; raced against masking |
 | guarded specialisations | tens of ms, background | the same constants, shapes or no-alias facts seen in 8 launches or 20 ms of run time |
 | `scalar`, `interp` | ms, none | every back end above refused |
 
@@ -273,7 +308,7 @@ first, not who wins. A `LaunchLoop` can be expanded into its launches by passes 
 
 | order | pass | module | what it does |
 |---|---|---|---|
-| 100 | `elide` | planner | drop launches whose output is dead. Dropping *repeated* launches is a separate pass, `elide-repeats`, off by default |
+| 100 | `elide` | planner | drop launches whose output is dead. Dropping *repeated* launches is a separate pass, `elide-repeats` (110), off by default |
 | 300 | `reuse` | later | recompute only what changed since the last run |
 | 400 | `lift` | analysis | recognise algorithms, bind library kernels; canary check on live launches |
 | 500 | `time-tile` | planner | tiles in space x launches: box entries first, compiled vector tiles in the background |
@@ -333,8 +368,9 @@ All variables are declared, parsed and documented in `src/base/env.h`; nothing e
 **Samples.** `tests/support` has small kernels (saxpy, a barrier with shared memory, a struct parameter with a `__constant__` variable, `printf`, a spin lock) as canonical IR, and
 `reference.h`, which runs every GPU thread on an OS thread of its own.
 
-**Layers.** (1) Contract tests in each module, `ctest -L <module>`: they skip while a needed module is a stub; in a finished module a skip is a failure. (2) Module tests and fuzzers against the module's own
-scalar reference. (3) Differential tests of the whole engine through `gwrun`. (4) Sanitizer presets `asan` and `tsan`.
+**Layers.** (1) Contract tests in each module, `ctest -L <module>`: they skip while a needed module is a stub (today `reform`, `tier0`, `llm`); in a finished module a skip is a failure. (2) Module tests and fuzzers against the module's own
+scalar reference. (3) Differential tests of the whole engine through `gwrun`. (4) Sanitizer presets `asan` and `tsan`. (5) `tests/integration`: checks that back ends and passes really run on programs made for
+them. (6) `tests/programs`, `ctest -L programs`: whole CUDA programs, compiled by gwcc and compared with the same source compiled as plain C++.
 
 **The oracle** `gwref` (`tests/oracle`) interprets PTX and shares no code with the engine, headers included. Four legs are compared: exact arithmetic in Python for single
 instructions, `gwref`, the engine, and the same source compiled for the host.
@@ -363,6 +399,9 @@ Planted-bug scoring keeps the fuzzer honest: a generator change must not lower t
 `bench/` measures through the public API, under `tools/cpu-lock exclusive`, one process per variant, rounds interleaved. A sample is rejected only if the scheduler says that the
 process waited, never because it was slow. Reported: median, best, spread, exact conditions, contract used, and `THROUGHPUT` or `SKIPPED`. Baselines must be the strongest available: tuned
 AVX-512/OpenMP code and OpenBLAS, oneDNN, MKL, FFTW, pocl where they apply. GPU figures are never ours: each is a published measurement or a bound derived from a specification, and is labelled as such.
+
+`bench/headline.py` makes the table of the README: programs of `toolkit/examples` through gwcc, with the settings a user would have. `gwbench` (`bench/run.py`) measures single kernels and always
+enables reports, so its launches go through the planner even where a program's would not (section 1a).
 
 ## 16. Decisions where the design notes disagreed
 
@@ -409,6 +448,7 @@ tools/cpu-lock exclusive build/release/bin/gwbench ...
 
 - `gw_module`, `gw_test`, `gw_isa_sources` and `gw_bitcode` (in `cmake/GhostwarpHelpers.cmake`) are all a module needs.
 - The build baseline is x86-64-v3. Code for higher ISAs lives in files marked with `gw_isa_sources`; see the rules in `base/cpu.h`.
-- Tests of a module that needs a missing neighbour use `tests/support`: sample kernels as PTX and canonical IR, a mini JIT, a back end driver. The stubs of the pool (serial), the arena (malloc) and the
-  activation functions (scalar) work, so libraries and back ends can run before the runtime exists.
-- Readable code: short lines, names that say what a thing is, a comment where the reason is not visible. No generated or minified sources in the tree.
+- Tests of a module that needs a missing neighbour use `tests/support`: sample kernels as PTX and canonical IR, a mini JIT, a back end driver. The
+  activation functions in `dense` are still the scalar stubs.
+- Readable code: short lines, names that say what a thing is, a comment where the reason is not visible. No generated or minified sources in the tree, except the
+  assembly in `src/asmkern/S` and `src/fft/wisdom.inc`, which come with the programs that write them.
