@@ -79,8 +79,14 @@ void resolve(const Request& r) {
   r.entry->state.store(state, std::memory_order_release);
 }
 
+// Requests that wait for the compile thread. Dropped ones, at the end of the process, still count.
+std::atomic<int> g_waiting{0};
 void resolve_later(std::unique_ptr<Request> request) {
-  jit::Engine::get().submit_background([r = std::shared_ptr<Request>(std::move(request))] { resolve(*r); });
+  g_waiting.fetch_add(1, std::memory_order_relaxed);
+  jit::Engine::get().submit_background([r = std::shared_ptr<Request>(std::move(request))] {
+    g_waiting.fetch_sub(1, std::memory_order_relaxed);
+    resolve(*r);
+  });
 }
 
 // Replaces one launch. An action with a request belongs to an expensive launch of a new signature: a pass may not hold up the window to lift it, but the time of the
@@ -174,7 +180,10 @@ class LiftPass final : public planner::Pass {
   // Lifting takes a few milliseconds: at most 5% of what it saves for launches that take this long.
   static constexpr double kWorthWaitingNs = 1e8;
   static constexpr size_t kMostEntries = 4096;
-  static constexpr int kMostUseless = 4;
+  // Kernels that gave nothing so often are left alone. A program that passes the number of the frame has a new signature with every launch, and all of them would
+  // be analysed: a compile thread that is always busy, and a queue that grows until the process ends.
+  static constexpr int kMostUseless = 4, kMostUselessLong = 8;  // the second for launches that are worth a look on their own
+  static constexpr int kMostWaiting = 8;                        // requests at a time; others have to ask again
   // Launches of a LaunchLoop that are looked at in one window: enough for a sorting network of 2^21 keys.
   static constexpr uint64_t kMostExpanded = 256;
   static constexpr double kWorthExpandingNs = 1e5;
@@ -220,9 +229,10 @@ class LiftPass final : public planner::Pass {
       kernel->seen_ns += plain_ns;
       // A kernel may do its work in many short launches with different arguments, like a sorting network.
       const double worth_asking_ns = kernel->useful.load(std::memory_order_relaxed) ? kWorthLiftingNs / 5 : kWorthLiftingNs;
-      const bool worth_it = config().check || plain_ns * double(history.runs + 1) >= kWorthLiftingNs ||
+      const int useless = kernel->useful.load(std::memory_order_relaxed) ? 0 : kernel->useless.load(std::memory_order_relaxed);
+      const bool worth_it = config().check || (plain_ns * double(history.runs + 1) >= kWorthLiftingNs && useless < kMostUselessLong) ||
                             (kernel->seen_ns >= worth_asking_ns * (kernel->asked + 1) && kernel->useless.load(std::memory_order_relaxed) < kMostUseless);
-      if (!worth_it) return false;
+      if (!worth_it || (!config().check && g_waiting.load(std::memory_order_relaxed) >= kMostWaiting)) return false;
       kernel->asked++;
       const std::shared_ptr<const std::string> bitcode = n.kernel->bitcode();
       entry = add(signature);

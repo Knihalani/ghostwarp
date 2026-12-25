@@ -126,6 +126,7 @@ class Engine {
 
   void submit_background(std::function<void()> job);  // runs on the compile thread, after jobs already queued
   void wait_idle();                                   // until the background queue is empty
+  void close();                                       // for the end of the process: drops what has not started, after a short wait
   void register_backend(std::unique_ptr<Backend>);    // at start-up only; replaces a back end with the same id (tests)
 
   struct Counters { uint64_t compiles, cache_hits, disk_hits, fallbacks, failures; double compile_ms; };

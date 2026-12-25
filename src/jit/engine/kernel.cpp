@@ -301,12 +301,12 @@ void Kernel::Impl::publish_best(ClassState& c, const Variant* v) {
   }
 }
 
-// Code of another class of the same kernel, contract and block runs any grid.
+// Code of another class of the same kernel, contract and block runs any grid. The interpreter is not worth borrowing: this class would keep it, and pass it on.
 const Variant* Kernel::Impl::borrow(const ClassState& c, uint32_t entries) {
   for (const ClassState* o = all_classes.load(std::memory_order_acquire); o; o = o->next) {
     if (o == &c || o->contract != c.contract || !(o->block == c.block)) continue;
     const Variant* v = o->best.load(std::memory_order_acquire);
-    if (v && (v->entries() & entries) == entries) return v;
+    if (v && v->spec.backend != BackendId::Interp && (v->entries() & entries) == entries) return v;
   }
   return nullptr;
 }
@@ -321,13 +321,8 @@ Expected<const Variant*> Kernel::ensure(LaunchPlan& p, const GwLaunch& launch, u
   if (const Variant* v = suitable()) return v;
   std::lock_guard one_at_a_time(c.ensure_mutex);
   if (const Variant* v = suitable()) return v;
-  if (const Variant* v = k.borrow(c, entries)) {
-    if (!c.best.load(std::memory_order_acquire)) {
-      k.publish_best(c, v);
-      variant_arrived(c, v, 0);
-    }
-    return v;
-  }
+  const Variant* borrowed = k.borrow(c, entries);
+  if (borrowed && c.best.load(std::memory_order_acquire)) return borrowed;
 
   std::vector<Proposal> proposals = k.propose(launch, entries | k.standard_entries(), p.contract, p.block);
   std::erase_if(proposals, [](const Proposal& q) { return !is_general(q.spec); });
@@ -354,9 +349,15 @@ Expected<const Variant*> Kernel::ensure(LaunchPlan& p, const GwLaunch& launch, u
     failed = true;
     return nullptr;
   };
-  const Variant* v = nullptr;
+  // Borrowed code runs this launch. What is best for a small grid need not be best for a large one, so the class still gets its own proposals.
+  const Variant* v = borrowed;
   double cost = 0;
+  if (borrowed && !proposals.empty()) {
+    const auto same = std::find_if(proposals.begin(), proposals.end(), [&](const Proposal& q) { return q.spec.key() == borrowed->spec.key(); });
+    cost = (same != proposals.end() ? *same : proposals.back()).cost;
+  }
   for (const auto& [ns, q] : order) {
+    if (v) break;
     if ((v = attempt(q->spec))) { cost = q->cost; break; }
     if (config().strict) return first_error;
   }

@@ -49,7 +49,7 @@ Different from the design:
 - **`lift` asks `dense` only for EXACT products.** The bits `fp32faithful` and `bf16` have no effect on CUDA programs.
 - **`aot`, `osbypass` and `fft` stand alone.** gwcc does not embed precompiled images, the runtime does not use the memory routines of `osbypass`, and `prim` has its own FFT. They are built and tested, but no program
   uses them unless it links them itself.
-- **The tuner does not rank the variants of very short launches well**; on a small scan it often settled on a slower one. The likely cause, not proved: chunks under about 2 us are not timed.
+- **Launches that take less than about 2 us in all are not timed**, and chunks under 200 ns are not reported. If a variant cannot be measured, the tuner believes the back ends' cost estimates.
 
 ## 2. Modules and ownership
 
@@ -396,7 +396,7 @@ Planted-bug scoring keeps the fuzzer honest: a generator change must not lower t
 process waited, never because it was slow. Reported: median, best, spread, exact conditions, contract used, and `THROUGHPUT` or `SKIPPED`. Baselines must be the strongest available: tuned
 AVX-512/OpenMP code and OpenBLAS, oneDNN, MKL, FFTW, pocl where they apply. GPU figures are never ours: each is a published measurement or a bound derived from a specification, and is labelled as such.
 
-`bench/headline.py` makes the table of the README: programs of `toolkit/examples` through gwcc, with the settings a user would have. `gwbench` (`bench/run.py`) measures single kernels and always
+`bench/headline.py` makes the table of the README: programs of `toolkit/examples` through gwcc, without any settings, and some of them with a relaxed contract. `gwbench` (`bench/run.py`) measures single kernels and always
 enables reports, so its launches go through the planner even where a program's would not (section 1a).
 
 ## 16. Decisions where the design notes disagreed

@@ -14,6 +14,7 @@ thread_local bool t_is_compile_thread = false;
 void BackgroundQueue::submit(Urgency urgency, const void* owner, std::function<void()> job) {
   if (urgency == Urgency::Launch) urgency = Urgency::Background;
   std::lock_guard lock(m_);
+  if (closed_) return;
   Lane& lane = lanes_[index(urgency)];
   lane.items.push_back({owner, std::move(job)});
   if (!lane.started) {
@@ -62,6 +63,16 @@ void BackgroundQueue::cancel(const void* owner) {
   changed_.notify_all();
   if (t_running_owner == owner) return;
   changed_.wait(lock, [&] { return lanes_[0].running != owner && lanes_[1].running != owner; });
+}
+
+void BackgroundQueue::close(std::chrono::milliseconds patience) {
+  if (t_is_compile_thread) return;
+  std::deque<Item> dropped[2];  // destroyed after the lock is released
+  std::unique_lock lock(m_);
+  closed_ = true;
+  changed_.wait_for(lock, patience, [&] { return lanes_[0].items.empty() && !lanes_[0].busy && lanes_[1].items.empty() && !lanes_[1].busy; });
+  for (int i = 0; i < 2; i++) dropped[i].swap(lanes_[i].items);
+  changed_.wait(lock, [&] { return !lanes_[0].busy && !lanes_[1].busy; });
 }
 
 void BackgroundQueue::wait_idle() {

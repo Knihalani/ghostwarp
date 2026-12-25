@@ -50,6 +50,10 @@ void Engine::submit_background(std::function<void()> job) {
   });
 }
 void Engine::wait_idle() { engine().queue.wait_idle(); }
+void Engine::close() {
+  // Without a disk cache nobody profits from code that is compiled now. With one the next process does, but nobody likes to wait at the end of a program.
+  engine().queue.close(std::chrono::milliseconds(engine().disk.enabled() ? 1000 : 0));
+}
 Engine::Counters Engine::counters() const {
   const EngineState& e = engine();
   return {e.compiles, e.cache_hits, e.disk_hits, e.fallbacks, e.failures, double(e.compile_ns) * 1e-6};

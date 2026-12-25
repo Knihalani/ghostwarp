@@ -20,7 +20,8 @@ constexpr uint32_t kMaxChunks = 65535;       // limit of parallel_for
 constexpr uint32_t kChunksPerSlot = 256;     // more chunks than this balance nothing and cost claims
 constexpr uint32_t kGuessChunksPerSlot = 32; // the length of a chunk is unknown: cut finer
 constexpr uint32_t kCacheLine = 64;
-constexpr uint64_t kReportNs = 2000;         // shorter chunks tell the tuner more about the clock than about the code
+constexpr uint64_t kReportNs = 2000;         // shorter launches are not timed: that would take a good part of their time
+constexpr uint64_t kReportChunkNs = 200;     // shorter chunks tell the tuner more about the clock than about the code
 constexpr uint64_t kReportEvery = 16;        // a settled class is still measured now and then, because data and machine change
 
 uint64_t thread_cpu_ns() {
@@ -176,7 +177,7 @@ void run_chunks(void*, uint32_t begin, uint32_t end, uint32_t slot) {
     run_chunk(r, v, ctx, c);
     const uint64_t wall = now_ns() - t0, cpu = thread_cpu_ns() - cpu0;
     // More wall time than CPU time: somebody else had the core. Such a chunk says nothing about the code.
-    if (wall >= kReportNs && wall <= cpu + cpu / 16) r.tuner->report(*r.plan, v, threads_of(r, c), wall);
+    if (wall >= kReportChunkNs && wall <= cpu + cpu / 16) r.tuner->report(*r.plan, v, threads_of(r, c), wall);
   }
   if (r.launch->flags & GW_LAUNCH_NT_STORES) _mm_sfence();
 }

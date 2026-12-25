@@ -188,7 +188,7 @@ void watch_for_exit() {
     ~Guard() {
       if (!main_thread) return;  // this thread ends, not the process
       // On a new thread, because the engine's own thread_local objects of this one may be gone already.
-      std::thread([] { gwQuiesce(); }).join();
+      std::thread([] { gwPrepareExit(); }).join();
       std::unique_lock lock(registry().mutex);
       registry().unloaded.wait(lock, [] { return registry().unloading == 0; });
       registry().exiting = true;

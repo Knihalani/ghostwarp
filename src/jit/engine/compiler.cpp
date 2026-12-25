@@ -11,6 +11,7 @@
 #include <llvm/IR/DiagnosticPrinter.h>
 #include <llvm/IR/LegacyPassManager.h>
 #include <llvm/IR/Module.h>
+#include <llvm/IR/PassInstrumentation.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/MC/TargetRegistry.h>
 #include <llvm/Object/ObjectFile.h>
@@ -108,7 +109,11 @@ void optimise(Module& m, TargetMachine& tm, unsigned effort) {
   FunctionAnalysisManager fam;
   CGSCCAnalysisManager cam;
   ModuleAnalysisManager mam;
-  PassBuilder pb(&tm, tuning);
+  // Its value ranges grow step by step, and each step visits all users again: x = (x >> 1) + (x >> 2) + c, unrolled 26 times, took more than five seconds. There
+  // is nothing to propagate between the functions of a module with one kernel, and constants inside it are found by SCCP, which does without ranges.
+  PassInstrumentationCallbacks callbacks;
+  callbacks.registerShouldRunOptionalPassCallback([](StringRef pass, Any) { return pass != "IPSCCPPass"; });
+  PassBuilder pb(&tm, tuning, std::nullopt, &callbacks);
   pb.registerModuleAnalyses(mam);
   pb.registerCGSCCAnalyses(cam);
   pb.registerFunctionAnalyses(fam);

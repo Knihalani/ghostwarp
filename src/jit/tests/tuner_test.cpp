@@ -92,6 +92,52 @@ TEST_F(Tuning, ChunksWithUnequalWorkDoNotDecideTheRace) {
   }
 }
 
+// Chunks that take too little time are not reported. The interpreter's always take long enough, and it once won against vector code of which nothing was known but
+// that it was too fast to be timed.
+TEST_F(Tuning, NobodyLosesForBeingTooFastToMeasure) {
+  wfv->use_guards = false;
+  jit::Proposal slow, fast;
+  slow.spec.tile.rows = 1, slow.cost = 40;
+  fast.spec.tile.rows = 2, fast.cost = 1;
+  wfv->proposals = {slow, fast};
+  auto prog = program();
+  jit::Kernel& k = **prog->kernel("scale");
+  std::vector<int32_t> data(64 * 16, 3);
+  for (int32_t n = 0; n < 400; n++) {
+    gwt::Call call(64, 16);
+    call.with(data.data(), n);
+    jit::LaunchPlan* p = *k.plan({64, 1, 1}, {16, 1, 1}, 0, 0);
+    call.launch.plan = p;
+    auto c = Tuner::get().choose(*p, call.launch, nullptr);
+    ASSERT_TRUE(c.ok()) << c.error().detail;
+    if (!n) jit::variant_arrived(static_cast<jit::ClassState&>(*p->cls), *k.variant(slow.spec), slow.cost);
+    if (!n) jit::variant_arrived(static_cast<jit::ClassState&>(*p->cls), *k.variant(fast.spec), fast.cost);
+    for (uint32_t chunk = 0; chunk < 4; chunk++) {
+      const jit::Variant* v = Tuner::get().pick(*c, *p, chunk);
+      if (v->spec.tile.rows == 1) Tuner::get().report(*p, v, 256, 40000);
+    }
+  }
+  EXPECT_EQ(class_of(k).best.load()->spec.tile.rows, 2);
+}
+
+// What is best for a small grid need not be best for a large one.
+TEST_F(Tuning, BorrowedCodeHasToCompete) {
+  wfv->use_guards = false;
+  jit::Proposal a, b;
+  a.spec.tile.rows = 1, a.cost = 1.0;
+  b.spec.tile.rows = 2, b.cost = 1.1;
+  wfv->proposals = {a, b};
+  auto prog = program();
+  jit::Kernel& k = **prog->kernel("scale");
+  auto small = [](const jit::Variant& v) { return v.spec.tile.rows == 1 ? 100.0 : 300.0; };
+  auto large = [](const jit::Variant& v) { return v.spec.tile.rows == 2 ? 100.0 : 300.0; };
+  for (int i = 0; i < 300; i++) launch(k, i, small, 64);
+  EXPECT_EQ(class_of(k, 64).best.load()->spec.tile.rows, 1);
+  for (int i = 0; i < 300; i++) launch(k, i, large, 1024);
+  EXPECT_EQ(class_of(k, 1024).best.load()->spec.tile.rows, 2);
+  EXPECT_EQ(class_of(k, 64).best.load()->spec.tile.rows, 1);
+}
+
 TEST_F(Tuning, GuardedCodeStaysInUseAfterSettling) {
   auto prog = program();
   jit::Kernel& k = **prog->kernel("scale");

@@ -285,6 +285,8 @@ GW_API gwResult gwCounterGet(const char* name, uint64_t* value);
 GW_API gwResult gwCounterResetAll(void);
 /* Waits for pending work and background compilation: call before timing a warm run. */
 GW_API gwResult gwQuiesce(void);
+/* For the end of the process: waits for pending work, but at most for a moment for background compilation. The rest of that is dropped, for good. */
+GW_API gwResult gwPrepareExit(void);
 
 /* ---- host-program integration (used by the CUDA shim) ------------------------------------------------------------ */
 

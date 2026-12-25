@@ -278,11 +278,15 @@ void decide_race(ClassState& c, bool enough) {
     Arm& a = r.arms[i];
     if (!a.out.load(std::memory_order_relaxed) && a.chunks >= kHopelessChunks && (!leader || a.rate() < leader->rate())) leader = &a;
   }
-  if (!leader) {
-    if (!enough) return;
-    // Nothing can be measured: believe the proposals.
+  // An arm without measurements after so many launches is most likely too fast to be measured. It must not lose for that, least of all against the interpreter,
+  // whose chunks are always long enough. So believe the proposals, unless everybody has been measured.
+  bool all_measured = leader != nullptr;
+  for (uint32_t i = 0; i < n; i++) all_measured &= r.arms[i].out || r.arms[i].chunks >= kHopelessChunks;
+  if (!all_measured && enough) {
+    leader = nullptr;
     for (uint32_t i = 0; i < n; i++) if (!r.arms[i].out && (!leader || r.arms[i].expected_ns < leader->expected_ns)) leader = &r.arms[i];
   }
+  if (!leader) return;
   for (uint32_t i = 0; i < n; i++) {
     Arm& a = r.arms[i];
     if (&a == leader || a.out) continue;

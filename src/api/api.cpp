@@ -366,6 +366,13 @@ gwResult gwQuiesce(void) {
   return r;
 }
 
+gwResult gwPrepareExit(void) {
+  GW_PERMITTED;
+  const gwResult r = finish_everything();
+  jit::Engine::get().close();
+  return r;
+}
+
 gwResult gwRegisterStub(const void* key, gwModule m, const char* name) {
   GW_REQUIRE(key && m && name);
   Stubs& s = stubs();

@@ -1,5 +1,6 @@
 // background.h - the compile threads. Private to module jit.
 #pragma once
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <functional>
@@ -19,6 +20,8 @@ class BackgroundQueue {
   void cancel(const void* owner);
   // Until both queues are empty. Returns at once on a compile thread.
   void wait_idle();
+  // For the end of the process: waits for so long at most, drops what is still waiting and everything that comes later, and waits for the jobs that run.
+  void close(std::chrono::milliseconds patience);
 
  private:
   struct Item { const void* owner; std::function<void()> job; };
@@ -29,6 +32,7 @@ class BackgroundQueue {
   std::mutex m_;
   std::condition_variable changed_;
   Lane lanes_[2];
+  bool closed_ = false;
 };
 
 }  // namespace gw::jit
