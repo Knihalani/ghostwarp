@@ -1,15 +1,210 @@
-// Stub. Prototype: scratchpad ptx-cuda/src/{stub_cudart.cpp,fatbin.h}.
+// Registration state: which host stub is which kernel, which host object is which device variable, and which fat binary they come from.
+//
+// Registration runs before main() in every CUDA program, so it only appends to vectors. Device code is loaded at the first launch or lookup. The one
+// exception is a fat binary with variables: clang drops the host initialiser of a device variable, so the initial value has to be written before main().
 #include "cuda/registry.h"
 
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <unordered_map>
+
+#include "cuda/fatbin.h"
+#include "cuda/shim.h"
+
 namespace gw::cuda {
-namespace { thread_local gwResult t_last = GW_OK; }
-void** register_fat_binary(const FatWrapper* w) { return new void*(const_cast<FatWrapper*>(w)); }
-void register_end(void**) {}
-void unregister(void** h) { delete h; }
-void register_function(void**, const void*, const char*) {}
-void register_var(void**, void*, const char*, size_t, VarKind) {}
-gwResult module_of(void**, gwModule*) { return GW_ERROR_NOT_IMPLEMENTED; }
+namespace {
+
+struct Function { const void* stub; std::string name; };
+struct Variable { std::string name; void* storage; size_t bytes; VarKind kind; };
+
+// What a `void**` fat binary handle points at. Several images: relocatable device code, linked into one program.
+struct Program {
+  void* self = this;  // programs compiled by clang only pass the handle around, but it must look like a void**
+  std::vector<const void*> images;
+  std::vector<Function> functions;
+  std::vector<Variable> variables;
+  gwModule module = nullptr;
+  gwResult status = GW_OK;
+  bool loaded = false;
+};
+
+struct Registry {
+  std::recursive_mutex mutex;  // recursive: loading a program looks up its own variables
+  bool exiting = false;             // the process is ending: engine objects may be gone already
+  std::vector<Program*> unindexed;  // programs whose functions are not in `stubs` yet
+  std::unordered_map<const void*, std::pair<Program*, std::string>> stubs;
+  std::unordered_map<const void*, StubLayout*> layouts;
+  std::unordered_map<const void*, size_t> variables;  // device storage (= host shadow) -> size
+  std::vector<std::pair<const char*, const char*>> managed_sections;
+};
+// Never destroyed: fat binaries are unregistered from atexit handlers, in an order we do not control.
+Registry& registry() {
+  static Registry* const r = new Registry;
+  return *r;
+}
+
+thread_local gwResult t_last = GW_OK;
+
+Program* program_of(void** handle) { return reinterpret_cast<Program*>(handle); }
+
+void report_load_failure(gwResult r) {
+  char detail[1024];
+  gwGetLastErrorDetail(detail, sizeof detail);
+  std::fprintf(stderr, "ghostwarp: cannot load the device code of this program: %s: %s\n", gwErrorName(r), detail);
+}
+
+// Loads the images and gives every registered variable its host shadow as device storage. Called with the registry locked.
+gwResult load(Program& p) {
+  if (p.loaded) return p.status;
+  p.loaded = true;
+  std::vector<std::string> texts;
+  for (const void* image : p.images) {
+    std::string ptx = image ? extract_ptx(image) : std::string();
+    if (ptx.empty()) return p.status = GW_ERROR_INVALID_IMAGE;
+    texts.push_back(std::move(ptx));
+  }
+  if (texts.empty()) return p.status = GW_ERROR_INVALID_IMAGE;
+  std::vector<const void*> data;
+  std::vector<size_t> bytes;
+  for (const std::string& t : texts) data.push_back(t.data()), bytes.push_back(t.size());
+  p.status = data.size() == 1 ? gwModuleLoadData(&p.module, data[0], bytes[0], nullptr)
+                              : gwModuleLinkData(&p.module, data.data(), bytes.data(), uint32_t(data.size()), nullptr);
+  for (const Variable& v : p.variables) {
+    if (p.status != GW_OK) break;
+    p.status = gwModuleBindGlobal(p.module, v.name.c_str(), v.storage, v.bytes, v.kind == VarKind::Managed ? GW_MEM_MANAGED : GW_MEM_DEVICE);
+    // A variable that no kernel uses may have been dropped from the device code. Its storage still exists on the host side.
+    if (p.status == GW_ERROR_NOT_FOUND) p.status = GW_OK;
+  }
+  if (p.status != GW_OK) report_load_failure(p.status);
+  return p.status;
+}
+
+}  // namespace
+
+void** register_fat_binary(const FatWrapper* w) {
+  auto* p = new Program;
+  if (w && w->magic == kFatMagic && w->image) p->images.push_back(w->image);
+  return reinterpret_cast<void**>(p);
+}
+
+void add_image(void** handle, const FatWrapper* w) { program_of(handle)->images.push_back(w->image); }
+
+void register_function(void** handle, const void* host_stub, const char* device_name) {
+  program_of(handle)->functions.push_back({host_stub, device_name});
+}
+
+void register_var(void** handle, void* host_shadow, const char* device_name, size_t size, VarKind kind) {
+  Registry& r = registry();
+  std::lock_guard lock(r.mutex);
+  const char* const at = static_cast<const char*>(host_shadow);
+  for (const auto& [begin, end] : r.managed_sections) {
+    if (at >= begin && at < end) kind = VarKind::Managed;
+  }
+  auto& list = program_of(handle)->variables;
+  // With relocatable device code every object that declares an extern variable registers it.
+  if (std::any_of(list.begin(), list.end(), [&](const Variable& v) { return v.storage == host_shadow && v.name == device_name; })) return;
+  list.push_back({device_name, host_shadow, size, kind});
+}
+
+void register_managed_section(const void* begin, const void* end) {
+  std::lock_guard lock(registry().mutex);
+  registry().managed_sections.emplace_back(static_cast<const char*>(begin), static_cast<const char*>(end));
+}
+
+void register_end(void** handle) {
+  Registry& r = registry();
+  std::lock_guard lock(r.mutex);
+  Program* const p = program_of(handle);
+  r.unindexed.push_back(p);
+  for (const Variable& v : p->variables) r.variables[v.storage] = v.bytes;
+  if (!p->variables.empty()) load(*p);
+}
+
+void unregister(void** handle) {
+  Registry& r = registry();
+  std::lock_guard lock(r.mutex);
+  if (r.exiting) return;  // only a dlclose needs the module unloaded
+  Program* const p = program_of(handle);
+  std::erase(r.unindexed, p);
+  for (const Function& f : p->functions) {
+    r.stubs.erase(f.stub);
+    // Layouts stay allocated: another thread may be reading one. A dead one no longer matches its key.
+    if (auto it = r.layouts.find(f.stub); it != r.layouts.end()) {
+      it->second->key.store(nullptr, std::memory_order_release);
+      r.layouts.erase(it);
+    }
+  }
+  for (const Variable& v : p->variables) r.variables.erase(v.storage);
+  if (p->module) gwModuleUnload(p->module);
+  delete p;
+}
+
+void finish_at_exit() {
+  static std::once_flag once;
+  std::call_once(once, [] {
+    std::atexit([] {
+      gwQuiesce();  // also background compilation, which must not outlive the static objects of LLVM
+      std::lock_guard lock(registry().mutex);
+      registry().exiting = true;
+    });
+  });
+}
+
+gwResult module_of(void** handle, gwModule* out) {
+  std::lock_guard lock(registry().mutex);
+  Program& p = *program_of(handle);
+  const gwResult r = load(p);
+  if (r == GW_OK) *out = p.module;
+  return r;
+}
+
+gwResult layout_of(const void* stub, const StubLayout** out) {
+  Registry& r = registry();
+  std::lock_guard lock(r.mutex);
+  if (auto it = r.layouts.find(stub); it != r.layouts.end()) { *out = it->second; return GW_OK; }
+  for (Program* p : r.unindexed) {
+    for (const Function& f : p->functions) r.stubs[f.stub] = {p, f.name};
+  }
+  r.unindexed.clear();
+  const auto it = r.stubs.find(stub);
+  if (it == r.stubs.end()) return GW_ERROR_INVALID_DEVICE_FUNCTION;
+  const auto& [program, name] = it->second;
+  if (const gwResult e = load(*program); e != GW_OK) return e;
+
+  gwFunction f;
+  if (const gwResult e = gwRegisterStub(stub, program->module, name.c_str()); e != GW_OK) return e;
+  if (const gwResult e = gwStubFunction(stub, &f); e != GW_OK) {
+    report_load_failure(e);
+    return e;
+  }
+  uint32_t n = 0, bytes = 0;
+  if (const gwResult e = gwFunctionGetParams(f, nullptr, &n, &bytes); e != GW_OK) return e;
+  std::vector<gwParamInfo> params(n);
+  if (const gwResult e = gwFunctionGetParams(f, params.data(), &n, &bytes); e != GW_OK) return e;
+  auto* l = new StubLayout;
+  l->function = f;
+  l->nwords = (bytes + 7) / 8;
+  for (const gwParamInfo& p : params) l->params.push_back({p.offset, p.bytes});
+  l->key.store(stub, std::memory_order_release);
+  r.layouts[stub] = l;
+  *out = l;
+  return GW_OK;
+}
+
+gwResult variable_of(const void* shadow, void** storage, size_t* bytes) {
+  Registry& r = registry();
+  std::lock_guard lock(r.mutex);
+  const auto it = r.variables.find(shadow);
+  if (it == r.variables.end()) return GW_ERROR_NOT_FOUND;
+  *storage = const_cast<void*>(shadow);
+  *bytes = it->second;
+  return GW_OK;
+}
+
 gwResult last_error() { return t_last; }
 void set_last_error(gwResult r) { t_last = r; }
-std::string extract_ptx(const void*) { return {}; }
+
 }  // namespace gw::cuda
