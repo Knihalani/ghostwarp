@@ -42,6 +42,7 @@
 
 #include "base/abi.h"
 #include "base/env.h"
+#include "jit/canon/scattered.h"
 #include "jit/canonical.h"
 #include "mathlib/mathlib.h"
 
@@ -241,6 +242,7 @@ Expected<std::string> compile_object(Module& m, const CodeTarget& target, bool f
 
   const uint64_t prepared = now_ns();
   optimise(m, tm, target.effort);
+  define_scattered_addresses(m);
   const uint64_t optimised = now_ns();
   if (!dump.empty()) {
     dump_module(dump + ".opt.ll", m);

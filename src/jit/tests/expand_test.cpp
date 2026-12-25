@@ -10,6 +10,7 @@
 #include <random>
 
 #include "base/cpu.h"
+#include "jit/canon/scattered.h"
 #include "jit/canonical.h"
 #include "support/gw_test.h"
 #include "support/mini_jit.h"
@@ -177,6 +178,40 @@ template <class T> std::vector<T> integers() {
 
 TEST(Expand, DirectedRoundingF32) { check_directed<float>("float", "f32"); }
 TEST(Expand, DirectedRoundingF64) { check_directed<double>("double", "f64"); }
+// The vector code of a path that no thread takes gathers from addresses that LLVM knows to be undefined. That must do nothing, not trap.
+TEST(Expand, GathersFromUndefinedAddresses) {
+  if (isa() < Isa::Avx512Base) GTEST_SKIP() << "needs AVX-512";
+  const std::string attributes = std::string("attributes #0 = { \"target-cpu\"=\"x86-64-v4\" \"target-features\"=\"") + kAvx512 + "\" \"min-legal-vector-width\"=\"512\" }\n";
+  for (const std::string address : {"undef", "poison", "%upper", "%shifted", "%table"}) {
+    SCOPED_TRACE(address);
+    const std::string ir = R"(@constants = internal constant [4 x float] [float 1.0, float 2.0, float 3.0, float 4.0]
+define void @f(ptr %out, ptr %bits, ptr %some) #0 {
+  %b = load i16, ptr %bits
+  %mask = bitcast i16 %b to <16 x i1>
+  %p = load <8 x ptr>, ptr %some, align 8
+  %upper = shufflevector <8 x ptr> %p, <8 x ptr> poison, <16 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison>
+  %shifted = getelementptr i8, ptr null, <16 x i64> undef
+  %table = getelementptr float, ptr @constants, <16 x i64> <i64 0, i64 1, i64 2, i64 3, i64 0, i64 1, i64 2, i64 3, i64 0, i64 1, i64 2, i64 3, i64 0, i64 1, i64 2, i64 3>
+  %r = call <16 x float> @llvm.masked.gather.v16f32.v16p0(<16 x ptr> )" + address + R"(, i32 4, <16 x i1> %mask, <16 x float> zeroinitializer)
+  store <16 x float> %r, ptr %out, align 4
+  ret void
+}
+declare <16 x float> @llvm.masked.gather.v16f32.v16p0(<16 x ptr>, i32, <16 x i1>, <16 x float>)
+)" + attributes;
+    gwt::MiniJit jit;
+    auto ctx = std::make_unique<llvm::LLVMContext>();
+    auto m = gwt::parse_ir(ir, *ctx);
+    jit::define_scattered_addresses(*m);
+    jit.add(std::move(m), std::move(ctx), /*optimise=*/false);
+    float out[16];
+    std::fill(std::begin(out), std::end(out), 1.0f);
+    const uint16_t nobody = 0;
+    const void* pointers[8] = {};
+    reinterpret_cast<void (*)(float*, const uint16_t*, const void* const*)>(jit.lookup("f"))(out, &nobody, pointers);
+    for (float x : out) EXPECT_EQ(x, 0.0f);
+  }
+}
+
 TEST(Expand, DirectedConversions) {
   check_conversion<float, double>("f32.f64", "float", "double", interesting<double>(2000, 5));
   check_conversion<float, int32_t>("f32.s32", "float", "i32", integers<int32_t>());

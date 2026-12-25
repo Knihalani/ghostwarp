@@ -1,5 +1,5 @@
 # Module jit. gw_canonical is a separate library because the back ends link it and jit links the back ends.
-gw_module(canonical SOURCES canonical.cpp canon/structure.cpp canon/held_fp.cpp canon/addresses.cpp canon/slots.cpp canon/facts.cpp canon/verify.cpp canon/expand.cpp
+gw_module(canonical SOURCES canonical.cpp canon/structure.cpp canon/held_fp.cpp canon/addresses.cpp canon/slots.cpp canon/facts.cpp canon/verify.cpp canon/expand.cpp canon/scattered.cpp
   DEPS gw_mathlib gw_base LLVM)
 gw_module(jit SOURCES spec.cpp engine/background.cpp engine/build.cpp engine/compiler.cpp engine/contain.cpp engine/disk_cache.cpp engine/engine.cpp engine/fatbin.cpp
     engine/frontend.cpp engine/interp_backend.cpp engine/kernel.cpp engine/kernel_data.cpp engine/program.cpp engine/tuner.cpp
