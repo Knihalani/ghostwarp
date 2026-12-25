@@ -213,6 +213,7 @@ void set_host_layout(Module& m) {
 void collect_diagnostics(LLVMContext& ctx, std::string* text) { ctx.setDiagnosticHandler(std::make_unique<Diagnostics>(text)); }
 
 Expected<std::string> compile_object(Module& m, const CodeTarget& target, bool flush_denormals, const std::string& dump) {
+  const uint64_t start = now_ns();
   // The caller may have a handler of its own, which must come back.
   std::string problems;
   LLVMContext& ctx = m.getContext();
@@ -238,7 +239,9 @@ Expected<std::string> compile_object(Module& m, const CodeTarget& target, bool f
   if (verifyModule(m, &os)) return Error{GW_ERROR_COMPILE, "back end produced invalid IR: " + os.str()};
   if (!dump.empty()) dump_module(dump + ".ll", m);
 
+  const uint64_t prepared = now_ns();
   optimise(m, tm, target.effort);
+  const uint64_t optimised = now_ns();
   if (!dump.empty()) {
     dump_module(dump + ".opt.ll", m);
     std::unique_ptr<Module> copy = CloneModule(m);
@@ -254,6 +257,8 @@ Expected<std::string> compile_object(Module& m, const CodeTarget& target, bool f
   if (tm.addPassesToEmitFile(codegen, object_os, nullptr, CodeGenFileType::ObjectFile)) return Error{GW_ERROR_COMPILE, "this target cannot emit objects"};
   codegen.run(m);
   if (!os.str().empty()) return Error{GW_ERROR_COMPILE, "LLVM: " + problems};
+  auto ms = [](uint64_t from, uint64_t to) { return double(to - from) * 1e-6; };
+  log(3, "compile: %.2f ms to prepare, %.2f to optimise, %.2f to generate code", ms(start, prepared), ms(prepared, optimised), ms(optimised, now_ns()));
   return std::string(object.data(), object.size());
 }
 

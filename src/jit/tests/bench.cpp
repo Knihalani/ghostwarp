@@ -1,5 +1,8 @@
 // bench.cpp - what the engine costs per launch and per compile. Not a test: run it alone on a quiet machine, under tools/cpu-lock exclusive.
+#include <unistd.h>
+
 #include <cstdio>
+#include <filesystem>
 #include <vector>
 
 #include "base/cpu.h"
@@ -68,6 +71,29 @@ int main() {
     char what[64];
     std::snprintf(what, sizeof what, "one variant of saxpy, effort %d", effort);
     show(what, t[t.size() / 2], "us");
+  }
+
+  {
+    // A later process finds the code on disk. Two programs with the same kernel stand for the two processes: they share nothing but the cache.
+    const std::filesystem::path directory = std::filesystem::temp_directory_path() / ("gw_jit_bench_" + std::to_string(getpid()));
+    jit::engine().disk = jit::DiskCache(directory.string());
+    std::vector<double> t;
+    for (int i = 0; i < 9; i++) {
+      jit::CompileSpec spec;
+      spec.backend = jit::BackendId::Wfv;
+      spec.strip = uint16_t(100 + i);
+      auto writer = gwt::IrProgram().kernel(gwt::kSaxpyIR, gwt::saxpy_info()).load(), reader = gwt::IrProgram().kernel(gwt::kSaxpyIR, gwt::saxpy_info()).load();
+      if (!(*writer->kernel("saxpy"))->variant(spec).ok()) return 1;
+      jit::Kernel& later = **reader->kernel("saxpy");
+      const uint64_t start = now_ns();
+      if (!later.variant(spec).ok()) return 1;
+      t.push_back(double(now_ns() - start) * 1e-3);
+    }
+    std::sort(t.begin(), t.end());
+    show("one variant from the disk cache: read, check, link", t[t.size() / 2], "us");
+    std::printf("%-58s %10llu\n", "disk hits", static_cast<unsigned long long>(jit::Engine::get().counters().disk_hits));
+    jit::engine().disk = jit::DiskCache("off");
+    std::filesystem::remove_all(directory);
   }
 
   uint64_t sink = 0;

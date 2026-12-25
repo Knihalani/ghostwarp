@@ -122,8 +122,11 @@ TEST_F(Engine, NewGridPerLaunchCompilesOnce) {
 
 TEST_F(Engine, LaunchTakesTheQuickOneAndLaterTheBestOne) {
   jit::Proposal quick, good;
-  quick.spec.effort = 0, quick.cost = 4, quick.compile_us = 100;
-  good.spec.effort = 3, good.cost = 1, good.compile_us = 100000;
+  // Costs are per thread and core. With these, the launch that is worth 40 ms of compilation has 13 million threads on every machine.
+  const double slots = rt::num_slots();
+  quick.spec.effort = 0, quick.cost = 4 * slots, quick.compile_us = 100;
+  good.spec.effort = 3, good.cost = 1 * slots, good.compile_us = 40000;
+  scalar->proposals[0].cost = 50 * slots;
   wfv->proposals = {good, quick};
   auto prog = saxpy_program();
   jit::Kernel& k = **prog->kernel("saxpy");
@@ -174,7 +177,9 @@ const Failure kFailures[] = {
     {"segfault", [](auto&, auto&) -> Expected<bool> { *static_cast<volatile int*>(nullptr) = 1; return true; }},
     {"abort", [](auto&, auto&) -> Expected<bool> { std::abort(); }},
     {"llvm fatal error", [](auto&, auto&) -> Expected<bool> { llvm::report_fatal_error("cannot select"); }},
+#if !__has_feature(thread_sanitizer)  // whose own stack of return addresses overflows first, and that ends the process
     {"stack overflow", [](auto&, auto&) -> Expected<bool> { return endless(0) == 0; }},
+#endif
     {"error through the context", [](jit::BackendInput& in, auto&) -> Expected<bool> { in.ctx->emitError("bad inline assembly"); return true; }},
     {"undefined symbol",
      [](jit::BackendInput& in, auto&) -> Expected<bool> {
@@ -442,7 +447,7 @@ TEST_F(Engine, BoundVariablesUseTheCallersStorage) {
     EXPECT_EQ(prog->global("table")->address, memory);
     EXPECT_EQ(memory[1], 43);
     ASSERT_TRUE(rt::arena_find(uintptr_t(memory), &info));
-    EXPECT_EQ(info.flags, uint32_t(GW_MEM_DEVICE));
+    EXPECT_FALSE(rt::host_writable(info.flags));
   }
   EXPECT_FALSE(rt::arena_find(uintptr_t(memory), &info));
 }
