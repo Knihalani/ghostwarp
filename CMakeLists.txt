@@ -62,6 +62,15 @@ add_subdirectory(src/timetile)
 add_subdirectory(src/llm)
 add_subdirectory(src/api)
 
+# Replacements for things usually taken as given (code generator, compiler-scheduled kernels, ahead-of-time code, FFT, page tables), and planner
+# passes that arrive later. Each appears here as soon as its directory exists; removing the directory removes the feature.
+file(GLOB optional_modules CONFIGURE_DEPENDS src/ghostgen/CMakeLists.txt src/asmkern/CMakeLists.txt src/aot/CMakeLists.txt src/fft/CMakeLists.txt
+     src/osbypass/CMakeLists.txt src/passes/*/CMakeLists.txt)
+foreach(f ${optional_modules})
+  cmake_path(GET f PARENT_PATH dir)
+  add_subdirectory(${dir})
+endforeach()
+
 # libghostwarp.so: every object of every engine module, plus their external libraries. Using the objects instead of the archives keeps
 # registrations and exported functions that nothing references, and makes link order irrelevant.
 get_property(engine GLOBAL PROPERTY GW_ENGINE_LIBS)
