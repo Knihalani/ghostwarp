@@ -1,2 +1,0 @@
-[vllm.general_plugins]
-quantum_infer = quantum_infer_vllm:quantum_infer_plugin
