@@ -27,7 +27,8 @@ def environment(variant):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GW_LOCK_")}
     base, _, settings = variant.partition("@")
     if base.startswith("omp"):
-        env.update(OMP_PROC_BIND="true", OMP_PLACES="threads", KMP_BLOCKTIME="infinite")
+        # Not OMP_PROC_BIND: libgomp, which comes with oneDNN, obeys it too, before libomp starts, and then all threads of libomp share one core.
+        env.update(KMP_AFFINITY="granularity=fine,compact", KMP_BLOCKTIME="infinite")
     else:
         env.update(KMP_BLOCKTIME="0")
     if base == "pocl":
