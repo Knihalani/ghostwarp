@@ -12,6 +12,7 @@
 
 #include "base/cpu.h"
 #include "base/env.h"
+#include "runtime/arena_internal.h"
 #include "runtime/fastpath_internal.h"
 #include "runtime/ops.h"
 #include "runtime/pool_internal.h"
@@ -206,6 +207,12 @@ uint64_t FastPaths::pending() const {
   return t ? __atomic_load_n(&t->tls->count, __ATOMIC_ACQUIRE) - count_at_start_ - harvested_ : 0;
 }
 
+bool FastPaths::may_reach_pinned_memory() const { return recording() && moves_pointers_ && arena_host_allocations(); }
+
+void FastPaths::set_lazy(bool on) {
+  if (HostThread* t = recorder_.load(std::memory_order_relaxed)) __atomic_store_n(&t->tls->lazy, uint32_t(on), __ATOMIC_RELEASE);
+}
+
 void FastPaths::observe(HostThread& me, const SeenLaunch& l) {
   if (!recording_allowed_ || !me.registered) return;
   if (const uint32_t g = generation_.load(std::memory_order_acquire); me.generation != g) {
@@ -279,7 +286,11 @@ void FastPaths::start(HostThread& me, const LaunchPattern& p, uint64_t from) {
   harvested_ = 0;
   interrupted_at_ = 0;
   double ns = 0;
-  for (uint32_t k = 0; k < p.period; k++) ns += p.step[k].est_ns;
+  moves_pointers_ = false;
+  for (uint32_t k = 0; k < p.period; k++) {
+    ns += p.step[k].est_ns;
+    for (const Slot& slot : p.step[k].plan->info->slots) moves_pointers_ |= slot.kind == ParamKind::Pointer && slot.source == Slot::Param && p.stride[k][slot.offset / 8] != 0;
+  }
   ns_per_launch_ = ns / p.period;
   me.tls->cur = me.ring;
   recorder_.store(&me, std::memory_order_release);
@@ -365,6 +376,7 @@ void FastPaths::interrupt(HostThread& me, bool stop) {
   if (!stop && !short_run) return;
   me.tls->cur = &g_expect_nothing;
   me.history.clear();
+  set_lazy(false);
   recorder_.store(nullptr, std::memory_order_release);
   __atomic_store_n(&gw_recording, 0, __ATOMIC_RELEASE);
 }
@@ -387,6 +399,7 @@ bool FastPaths::detach_sleeper() {
   // Make sure that it records nothing more, and only then that it is not in the middle of recording something.
   disarm(*t);
   if (!asleep_in_kernel(t->tid) || !harvest(false).complete) return false;
+  set_lazy(false);
   recorder_.store(nullptr, std::memory_order_release);
   __atomic_store_n(&gw_recording, 0, __ATOMIC_RELEASE);
   g_detached.add();

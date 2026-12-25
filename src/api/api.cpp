@@ -145,6 +145,7 @@ gwResult gwMemAlloc(void** out, size_t bytes, uint32_t flags) {
     p = rt::arena_alloc(bytes, flags);
   }
   if (bytes && !p) return fail(GW_ERROR_OUT_OF_MEMORY, "allocation refused");
+  if (config().lazy_sync && (flags & (GW_MEM_HOST | GW_MEM_MANAGED)) && rt::api_permitted()) device().flush();  // from now on a sync may have something to show
   *out = p;
   return GW_OK;
 }

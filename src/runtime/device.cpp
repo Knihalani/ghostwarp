@@ -89,7 +89,7 @@ HostThread& Device::Impl::enter(Call call) {
     window_launches_.store(used_up ? HostThread::kSyncRefill : 0, std::memory_order_relaxed);
   }
   if (fast.recording()) catch_up(me, call);
-  if (call != Call::Launch) me.history.clear();
+  if (call == Call::Other) me.history.clear();
   return me;
 }
 
@@ -99,7 +99,8 @@ void Device::Impl::catch_up(HostThread& me, Call call) {
       std::lock_guard guard(log);
       done = harvest(false);
       // The recording thread itself comes here with a launch that was not the expected one, or with something else, after which the loop may well go on.
-      if (done && fast.recording(me)) fast.interrupt(me, call == Call::Launch || log.failed());
+      if (done && fast.recording(me) && (call != Call::Unobserved || log.failed())) fast.interrupt(me, call == Call::Launch || log.failed());
+      update_lazy();
     }
     if (!done) make_room();
   }
@@ -112,6 +113,7 @@ bool Device::Impl::harvest(bool whole_periods_only) {
   g_launches.add(h.launches);
   count_launches(uint32_t(std::min<uint64_t>(h.launches, 1000)));
   queued_ns.fetch_add(double(h.launches) * fast.ns_per_launch(), std::memory_order_relaxed);
+  if (h.launches && fast.may_reach_pinned_memory()) pinned_writer.store(log.end(), std::memory_order_release);
   return h.complete;
 }
 
@@ -140,6 +142,10 @@ void Device::Impl::run_until(uint64_t position, HostFns host_fns) {
     GW_CHECK_INTERNAL(log.head() > before);
   }
   if (log.empty()) queued_ns.store(0, std::memory_order_relaxed);
+  if (log.failed() && fast.recording()) {  // the next sync has to report it
+    std::lock_guard guard(log);
+    fast.set_lazy(false);
+  }
 }
 
 void Device::Impl::wait_until(uint64_t position, HostFns host_fns, uint64_t deadline_ns) {
@@ -237,6 +243,12 @@ uint64_t Device::Impl::must_have_run() const {
   if (!config().lazy_sync || arena_managed_allocations()) return end;
   return std::min(end, std::max({pinned_writer.load(std::memory_order_acquire), foreign_writer.load(std::memory_order_acquire), other_effect.load(std::memory_order_acquire)}));
 }
+bool Device::Impl::lazy_sync_allowed() const {
+  return config().lazy_sync && !log.failed() && !arena_managed_allocations() && must_have_run() <= log.head() && !fast.may_reach_pinned_memory();
+}
+void Device::Impl::update_lazy() {
+  if (config().lazy_sync) fast.set_lazy(lazy_sync_allowed());
+}
 
 void Device::Impl::end_window() {
   const uint32_t n = window_launches_.exchange(0, std::memory_order_relaxed);
@@ -307,12 +319,10 @@ gwResult Device::Impl::launch(jit::LaunchPlan* plan, Dim3 grid, const void* para
     }
   }
   const uint32_t bytes = plan->info->param_bytes;
-  const uint64_t position = append(op, bytes, [&](Op& logged, char* storage) {
+  const uint64_t position = append(op, {.pinned = !leading || a.writes_host, .foreign = foreign}, bytes, [&](Op& logged, char* storage) {
     if (bytes) std::memcpy(storage, params, (bytes + 7) / 8 * 8);
     logged.launch.launch.params = bytes ? storage : nullptr;
   });
-  if (foreign) raise_to(foreign_writer, position);
-  if (!leading || a.writes_host) raise_to(pinned_writer, position);
   if (leading) {
     queued_ns.fetch_add(a.est_ns, std::memory_order_relaxed);
     if (!join) run_until(position, HostFns::No);
@@ -345,6 +355,7 @@ void Device::Impl::observe(HostThread& me, const Op& op, const void* stub, const
   if (nwords) std::memcpy(l.words, op.launch.launch.params, nwords * 8);
   std::lock_guard guard(log);
   fast.observe(me, l);
+  update_lazy();
 }
 
 // After a launch that ran at once: the next one like it may come without asking.
@@ -355,8 +366,8 @@ void Device::Impl::offer_fast_path(HostThread& me, jit::LaunchPlan* plan, const 
   if (!me.company && log.empty() && !log.failed() && Ledger::get().idle()) fast.grant(me);
 }
 
-uint64_t Device::Impl::submit(const Op& op, Start start, const void* payload, size_t payload_bytes) {
-  const uint64_t position = append(op, payload_bytes, [&](Op& logged, char* storage) {
+uint64_t Device::Impl::submit(const Op& op, Visible visible, Start start, const void* payload, size_t payload_bytes) {
+  const uint64_t position = append(op, visible, payload_bytes, [&](Op& logged, char* storage) {
     if (!payload_bytes) return;
     std::memcpy(storage, payload, payload_bytes);
     if (logged.kind == OpKind::Native) {  // the context, then the spans
@@ -384,19 +395,19 @@ gwResult Device::Impl::submit_copy(Op op, CopyMode mode) {
   const bool flat = op.kind == OpKind::Copy;
   const Place src = place_of(copy_source(op)), dst = place_of(copy_destination(op));
   if (mode == CopyMode::Blocking || !dst.known) {
-    submit(op, Start::BeforeReturn);
+    submit(op, {}, Start::BeforeReturn);
     return finish_window();
   }
   const Start start = dst.pinned() ? Start::Soon : Start::Lazy;
   const bool read_now = !src.known || mode == CopyMode::HostSource;
+  const Visible visible{.pinned = dst.pinned()};
   if (!read_now) {
-    const uint64_t position = submit(op, start);
-    if (dst.pinned()) raise_to(pinned_writer, position);
+    submit(op, visible, start);
     return GW_OK;
   }
 
   if (log.empty() && try_lead()) {   // the usual case: nothing is pending
-    const uint64_t position = append(op);
+    const uint64_t position = append(op, visible);
     run_until(position, HostFns::No);
     release_lead();
     wait_until(position);            // returns at once, unless another thread has just submitted a host function
@@ -405,11 +416,11 @@ gwResult Device::Impl::submit_copy(Op op, CopyMode mode) {
   const size_t bytes = op.copy.bytes * (flat ? 1 : op.copy.height);
   const uint64_t writer = !src.known ? foreign_writer.load(std::memory_order_acquire) : src.pinned() ? pinned_writer.load(std::memory_order_acquire) : log.end();
   if (bytes > RingLog::kLargestPayload || log.head() < writer) {
-    submit(op, Start::BeforeReturn);
+    submit(op, visible, Start::BeforeReturn);
     return GW_OK;
   }
   const Op original = op;
-  const uint64_t position = append(op, bytes, [&](Op& logged, char* storage) {
+  const uint64_t position = append(op, visible, bytes, [&](Op& logged, char* storage) {
     for (size_t y = 0; y < (flat ? 1 : original.copy.height); y++) {
       std::memcpy(storage + y * original.copy.bytes, static_cast<const char*>(original.copy.src) + y * original.copy.spitch, original.copy.bytes);
     }
@@ -417,7 +428,6 @@ gwResult Device::Impl::submit_copy(Op op, CopyMode mode) {
     logged.copy.spitch = original.copy.bytes;
     logged.staged = true;
   });
-  if (dst.pinned()) raise_to(pinned_writer, position);
   if (start == Start::Soon || !may_defer || position == log.head() + 1) start_soon(position);
   return GW_OK;
 }
@@ -490,16 +500,14 @@ gwResult Device::native(gwNativeFn fn, const void* ctx, size_t ctx_bytes, const 
   ParamBlock block(bytes);
   if (ctx_bytes) std::memcpy(block.data(), ctx, ctx_bytes);
   if (n) std::memcpy(block.data() + spans_at, spans, n * sizeof(gwSpan));
-  bool pinned = false, foreign = false;
+  Visible visible;
   for (uint32_t i = 0; i < n; i++) {
     if (!(spans[i].mode & GW_WRITE)) continue;
     const Place p = place_of({uintptr_t(spans[i].p), uintptr_t(spans[i].p) + spans[i].bytes});
-    pinned |= p.pinned();
-    foreign |= !p.known;
+    visible.pinned |= p.pinned();
+    visible.foreign |= !p.known;
   }
-  const uint64_t position = p_->submit(op, pinned || foreign ? Impl::Start::Soon : Impl::Start::Lazy, block.data(), bytes);
-  if (pinned) raise_to(p_->pinned_writer, position);
-  if (foreign) raise_to(p_->foreign_writer, position);
+  p_->submit(op, visible, visible.pinned || visible.foreign ? Impl::Start::Soon : Impl::Start::Lazy, block.data(), bytes);
   return GW_OK;
 }
 
@@ -539,9 +547,7 @@ gwResult Device::set(void* dst, uint32_t value, uint32_t value_bytes, size_t cou
   op.stream = s;
   op.set = {dst, value, value_bytes, count};
   const Place p = place_of({uintptr_t(dst), uintptr_t(dst) + count * value_bytes});
-  const uint64_t position = p_->submit(op, blocking ? Impl::Start::BeforeReturn : p.pinned() || !p.known ? Impl::Start::Soon : Impl::Start::Lazy);
-  if (p.pinned()) raise_to(p_->pinned_writer, position);
-  if (!p.known) raise_to(p_->foreign_writer, position);
+  p_->submit(op, {.pinned = p.pinned(), .foreign = !p.known}, blocking ? Impl::Start::BeforeReturn : p.pinned() || !p.known ? Impl::Start::Soon : Impl::Start::Lazy);
   return blocking ? p_->finish_window() : GW_OK;
 }
 
@@ -560,7 +566,7 @@ gwResult Device::free_async(void* p, StreamId s) {
   op.kind = OpKind::Free;
   op.stream = s;
   op.free.p = p;
-  p_->submit(op, Impl::Start::Lazy);
+  p_->submit(op, {}, Impl::Start::Lazy);
   return GW_OK;
 }
 gwResult Device::unregister_async(void* p, StreamId s) {
@@ -572,7 +578,7 @@ gwResult Device::unregister_async(void* p, StreamId s) {
   op.kind = OpKind::Unregister;
   op.stream = s;
   op.free.p = p;
-  raise_to(p_->other_effect, p_->submit(op, Impl::Start::Lazy));  // the program may release the memory after a sync
+  p_->submit(op, {.other = true}, Impl::Start::Lazy);  // the program may release the memory after a sync
   return GW_OK;
 }
 
@@ -584,9 +590,7 @@ gwResult Device::host_fn(void (*fn)(void*), void* user, StreamId s) {
   op.kind = OpKind::HostFn;
   op.stream = s;
   op.host = {fn, user};
-  const uint64_t position = p_->append(op);
-  raise_to(p_->other_effect, position);
-  p_->start_soon(position);
+  p_->start_soon(p_->append(op, {.other = true}));
   return GW_OK;
 }
 
@@ -644,7 +648,7 @@ gwResult Device::sync(StreamId s) {
 }
 gwResult Device::sync_all() {
   if (engine_lost()) return lost();
-  p_->enter();
+  p_->enter(config().lazy_sync && !arena_managed_allocations() ? Impl::Call::Unobserved : Impl::Call::Other);
   p_->wait_until(p_->must_have_run());
   return p_->log.empty() ? p_->finish_window() : p_->log.error.report();  // GW_LAZY_SYNC=1: the window stays open
 }
@@ -705,7 +709,7 @@ gwResult Device::event_record(gwEvent e, StreamId s) {
   op.event_timing = !(e->flags & GW_EVENT_NO_TIMING);
   op.stream = s;
   e->owners.fetch_add(1, std::memory_order_relaxed);
-  const uint64_t position = p_->append(op, 0, [&](Op& logged, char*) {
+  const uint64_t position = p_->append(op, {}, 0, [&](Op& logged, char*) {
     logged.event = {e, e->recorded.fetch_add(1, std::memory_order_relaxed) + 1};
     e->position.store(p_->log.end() + 1, std::memory_order_release);
   });

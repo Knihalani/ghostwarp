@@ -17,6 +17,13 @@
 
 namespace gw::rt {
 
+// Where the program may see the effect of an operation without calling us.
+struct Visible {
+  bool pinned = false;               // in pinned memory
+  bool foreign = false;              // in memory that we know nothing about
+  bool other = false;                // in another way
+};
+
 struct Device::Impl {
   RingLog log;
   FastPaths fast{log};
@@ -27,7 +34,11 @@ struct Device::Impl {
 
   // --- the door. Every call that submits something, waits, or looks at a result begins here: the calling thread leaves its fast path, and launches that have been
   // recorded, by whatever thread, are put into the log, where the call can see them.
-  enum class Call : uint8_t { Launch, Other };
+  enum class Call : uint8_t {
+    Launch,
+    Other,
+    Unobserved  // a device sync that has nothing to show (GW_LAZY_SYNC=1): a loop of launches goes on as if it had not been there
+  };
   HostThread& enter(Call call = Call::Other);
   void catch_up(HostThread& me, Call call);
   bool harvest(bool whole_periods_only);
@@ -46,11 +57,11 @@ struct Device::Impl {
   void observe(HostThread& me, const Op& op, const void* stub, const Admission* a, bool foreign);
   void offer_fast_path(HostThread& me, jit::LaunchPlan* plan, const void* stub, bool suitable);
   // Returns the position behind the operation.
-  uint64_t submit(const Op& op, Start start, const void* payload = nullptr, size_t payload_bytes = 0);
+  uint64_t submit(const Op& op, Visible visible, Start start, const void* payload = nullptr, size_t payload_bytes = 0);
   gwResult submit_copy(Op op, CopyMode mode);
   // Appends to the log and returns the position behind the operation. bind(op, storage) copies what the operation refers to and adjusts its pointers.
-  template <class Bind> uint64_t append(Op op, size_t payload_bytes, const Bind& bind);
-  uint64_t append(const Op& op) { return append(op, 0, [](Op&, char*) {}); }
+  template <class Bind> uint64_t append(Op op, Visible visible, size_t payload_bytes, const Bind& bind);
+  uint64_t append(const Op& op, Visible visible = {}) { return append(op, visible, 0, [](Op&, char*) {}); }
 
   // --- execution
   enum class HostFns : bool { No, Yes };       // may this thread run them?
@@ -74,11 +85,12 @@ struct Device::Impl {
   // As long as one of the last launches wanted company, nobody gets immediate mode: those launches would run alone.
   static constexpr uint32_t kCompanyLasts = 128;
 
-  // Positions behind the last pending operation that may write pinned memory, that may write memory that we know nothing about, and whose effect the program may
-  // see in another way without calling us.
+  // The positions behind the last operations of each kind of Visible. Written under the lock of the log.
   std::atomic<uint64_t> pinned_writer{0}, foreign_writer{0}, other_effect{0};
   // GW_LAZY_SYNC=1: how much of the log a device sync has to wait for. Otherwise everything.
   uint64_t must_have_run() const;
+  bool lazy_sync_allowed() const;    // the program can see nothing that is pending or being recorded, so a device sync need not wait
+  void update_lazy();                // locked: lets the recording thread sync without a call, or not
   std::atomic<double> queued_ns{0};  // estimated work in the log
 
  private:
@@ -96,14 +108,19 @@ inline void raise_to(std::atomic<uint64_t>& a, uint64_t v) {
   while (old < v && !a.compare_exchange_weak(old, v, std::memory_order_release, std::memory_order_relaxed)) {}
 }
 
-template <class Bind> uint64_t Device::Impl::append(Op op, size_t payload_bytes, const Bind& bind) {
+template <class Bind> uint64_t Device::Impl::append(Op op, Visible visible, size_t payload_bytes, const Bind& bind) {
   for (;;) {
     {
       std::lock_guard guard(log);
       fast.exclude_others(fast.self());
       if (log.has_room(payload_bytes)) {
         bind(op, payload_bytes ? log.payload(payload_bytes) : nullptr);
-        return log.push(op) + 1;
+        const uint64_t position = log.push(op) + 1;
+        if (visible.pinned) pinned_writer.store(position, std::memory_order_release);
+        if (visible.foreign) foreign_writer.store(position, std::memory_order_release);
+        if (visible.other) other_effect.store(position, std::memory_order_release);
+        update_lazy();
+        return position;
       }
     }
     make_room();

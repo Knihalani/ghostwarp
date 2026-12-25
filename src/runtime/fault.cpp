@@ -33,7 +33,7 @@ void abandon(Fault f) {
   }
   t.landing = nullptr;
   t.caught = f;
-  _longjmp(l->where, 1);
+  longjmp(l->where, 1);              // the same as _longjmp after _setjmp, but thread sanitizer knows only this one
 }
 
 namespace {
@@ -65,9 +65,14 @@ Fault describe(int sig, const siginfo_t* info, void* context) {
 }
 
 void on_signal(int sig, siginfo_t* info, void* context) {
-  // The handler does not return to the kernel in this branch. That is allowed: the signal is not blocked (SA_NODEFER), and leaving by longjmp needs nothing
-  // but the registers saved by _setjmp. The kernel has reset MXCSR and the tile configuration for the handler; the landing site restores what it needs.
-  if (t_thread.landing) abandon(describe(sig, info, context));
+  if (t_thread.landing) {
+    // The handler does not return to the kernel. That is allowed: leaving by longjmp needs nothing but the registers saved by _setjmp, and the signal mask, which
+    // is restored here. (SA_NODEFER is not enough. A library that wraps sigaction may block signals on its own; thread sanitizer blocks all of them.) The kernel has
+    // reset MXCSR and the tile configuration for the handler; the landing site restores what it needs.
+    const Fault f = describe(sig, info, context);
+    pthread_sigmask(SIG_SETMASK, &static_cast<ucontext_t*>(context)->uc_sigmask, nullptr);
+    abandon(f);
+  }
   if (gw_tls.busy) explain_immediate_fault(sig, info->si_addr, uintptr_t(static_cast<ucontext_t*>(context)->uc_mcontext.gregs[REG_RIP]));
   const struct sigaction& old = g_previous[sig];
   if (old.sa_flags & SA_SIGINFO) return old.sa_sigaction(sig, info, context);

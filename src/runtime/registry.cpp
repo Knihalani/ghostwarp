@@ -18,7 +18,7 @@ struct Registry {
   std::mutex mu;
   std::vector<Registration> list;    // by address, disjoint
   std::atomic<uint32_t> count{0};    // lets lookups skip the lock while nothing is registered
-  std::atomic<uint64_t> host{0};
+  std::atomic<uint64_t> host{0}, managed{0};
 
   // The registration containing p, or null.
   Registration* locate(uintptr_t p) {
@@ -29,8 +29,9 @@ struct Registry {
   }
   void changed() {
     count.store(uint32_t(list.size()), std::memory_order_release);
-    host.store(uint64_t(std::count_if(list.begin(), list.end(), [](const Registration& r) { return (r.info.flags & GW_MEM_HOST) != 0; })),
-               std::memory_order_relaxed);
+    const auto with = [&](uint32_t flag) { return uint64_t(std::count_if(list.begin(), list.end(), [&](const Registration& r) { return (r.info.flags & flag) != 0; })); };
+    host.store(with(GW_MEM_HOST), std::memory_order_relaxed);
+    managed.store(with(GW_MEM_MANAGED), std::memory_order_relaxed);
   }
   Registration::Base* find_base(uintptr_t p, bool leaving) {
     Registration* r = locate(p);
@@ -79,9 +80,10 @@ uint32_t registry_fetch_mark(uintptr_t p, uint32_t flags) {
   return before;
 }
 uint64_t registry_host_allocations() { return registry().host.load(std::memory_order_relaxed); }
+uint64_t registry_managed_allocations() { return registry().managed.load(std::memory_order_relaxed); }
 
 gwResult arena_register(void* p, size_t bytes, uint32_t flags) {
-  Registration merged{{{uintptr_t(p), uintptr_t(p) + bytes}, flags | kRegistered, 0}, {{uintptr_t(p), false}}};
+  Registration merged{{{uintptr_t(p), uintptr_t(p) + bytes}, flags, 0}, {{uintptr_t(p), false}}};
   Range& range = merged.info.range;
   if (!p || !bytes || range.hi < range.lo) {
     set_error_detail("empty or wrapping address range");

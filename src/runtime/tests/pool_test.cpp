@@ -56,8 +56,8 @@ TEST(Pool, RandomRegionsFromSeveralThreads) {
   for (auto& t : threads) t.join();
 }
 
-// Tiny regions back to back, so that a worker is often still looking for something to steal, or has found nothing at all, when the next region is posted. Two bugs
-// were like that: a thief overwrote the range it had just been given (lost chunks), and chunks of an earlier region were counted again.
+// Tiny regions back to back, so that a worker is often still looking for something to steal when the next region is posted. A thief once overwrote the range that it
+// had just been given, and the chunks were lost.
 TEST(Pool, TinyRegionsBackToBack) {
   auto host = [](uint32_t seed, int rounds) {
     std::mt19937 rng(seed);
@@ -75,6 +75,25 @@ TEST(Pool, TinyRegionsBackToBack) {
     std::vector<std::thread> threads;
     for (uint32_t t = 0; t < hosts; t++) threads.emplace_back(host, 10 * hosts + t, 2000);
     for (auto& t : threads) t.join();
+  }
+}
+
+// Workers that wake up late find that others have taken their chunks, and then steal some themselves. The chunks that such a worker had finished in an earlier region
+// were once counted again.
+TEST(Pool, LateWorkers) {
+  const uint32_t slots = rt::num_slots();
+  std::mt19937 rng(3);
+  std::vector<uint32_t> hits;
+  for (int round = 0; round < 150; round++) {
+    if (round % 2) std::this_thread::sleep_for(std::chrono::microseconds(1200));  // now they are asleep
+    const uint32_t n = slots * (2 + rng() % 3), us = 3 + rng() % 12;
+    hits.assign(n, 0);
+    ASSERT_EQ(each_chunk(n, 1, [&](uint32_t c, uint32_t) {
+      hits[c]++;
+      if (c < n / slots) return;       // the leader is done with its own chunks at once
+      for (const auto end = std::chrono::steady_clock::now() + std::chrono::microseconds(us); std::chrono::steady_clock::now() < end;) {}
+    }), rt::kNoFault);
+    for (uint32_t c = 0; c < n; c++) ASSERT_EQ(hits[c], 1u) << "chunk " << c << " of " << n << " in round " << round;
   }
 }
 

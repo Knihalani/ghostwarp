@@ -8,6 +8,8 @@
 #include <thread>
 #include <vector>
 
+#include "base/env.h"
+#include "runtime/arena_internal.h"
 #include "runtime/fast_paths.h"
 #include "runtime/launch_history.h"
 #include "runtime/ledger.h"
@@ -337,16 +339,43 @@ TEST_F(Recording, SurvivesErrorsThreadsAndForgottenKernels) {
   EXPECT_EQ(a.p[0], expected);
 }
 
+TEST_F(Recording, LazySyncsDoNotEndIt) {
+  config_for_tests().lazy_sync = true;
+  StubKernel k(1);
+  DeviceArray a(16), b(16), pinned(16, GW_MEM_HOST);
+  const uint64_t before = counter("launches.recorded");
+  uint32_t expected = 0;
+  for (uint32_t i = 0; i < 2000; i++) {
+    ASSERT_EQ(k(a.p, b.p, i), GW_OK);
+    expected = expected * 3 + i;
+    if (i % 500 == 499) {            // now a sync does have something to show
+      device().copy(pinned.p, a.p, 64, 0, rt::CopyMode::Async);
+      ASSERT_EQ(gw_fast_sync(), GW_OK);
+      ASSERT_EQ(pinned.p[5], expected);
+    }
+    ASSERT_EQ(gw_fast_sync(), GW_OK);
+  }
+  EXPECT_GT(counter("launches.recorded") - before, 1500u);
+  // Another thread submits something that a sync has to wait for.
+  for (uint32_t i = 0; i < 100; i++) k(a.p, b.p, i), expected = expected * 3 + i, gw_fast_sync();
+  std::thread([&] { device().copy(pinned.p, a.p, 64, 0, rt::CopyMode::Async); }).join();
+  EXPECT_EQ(gw_fast_sync(), GW_OK);
+  EXPECT_EQ(pinned.p[5], expected);
+  config_for_tests().lazy_sync = false;
+}
+
 // ---- everything at once --------------------------------------------------------------------------------------------------------------
 
 // Random loops, copies and syncs. All threads work on the same arrays: a mutex decides who submits next, nobody waits for results. The launches do not commute, so
 // the end result is right only if every launch, immediate, recorded, deferred or direct, took effect in the order in which the mutex was held.
-void random_programs(uint32_t num_threads, uint32_t rounds) {
+// lazy: with GW_LAZY_SYNC=1 a sync shows only the third array, which is pinned.
+void random_programs(uint32_t num_threads, uint32_t rounds, bool lazy = false) {
   WithExecutor with;
+  config_for_tests().lazy_sync = lazy;
   with.control.est_ns = 1000;
   constexpr size_t kWords = 2048;
   StubKernel kernels[4] = {StubKernel(1), StubKernel(1), StubKernel(2), StubKernel(3)};
-  DeviceArray arrays[3] = {DeviceArray(kWords), DeviceArray(kWords), DeviceArray(kWords)};
+  DeviceArray arrays[3] = {DeviceArray(kWords), DeviceArray(kWords), DeviceArray(kWords, lazy ? GW_MEM_HOST : 0)};
   std::vector<uint32_t> model[3] = {std::vector<uint32_t>(kWords), std::vector<uint32_t>(kWords), std::vector<uint32_t>(kWords)};
   std::mutex turn;
   auto host = [&](uint32_t seed) {
@@ -381,7 +410,7 @@ void random_programs(uint32_t num_threads, uint32_t rounds) {
         }
         if (rng() % 4 == 0) {
           ASSERT_EQ(gw_fast_sync(), GW_OK);
-          for (int i = 0; i < 3; i++) ASSERT_TRUE(std::equal(model[i].begin(), model[i].end(), arrays[i].p)) << "array " << i << ", round " << round << ", seed " << seed;
+          for (int i = lazy ? 2 : 0; i < 3; i++) ASSERT_TRUE(std::equal(model[i].begin(), model[i].end(), arrays[i].p)) << "array " << i << ", round " << round << ", seed " << seed;
         }
       }
     }
@@ -389,10 +418,15 @@ void random_programs(uint32_t num_threads, uint32_t rounds) {
   std::vector<std::thread> threads;
   for (uint32_t t = 0; t < num_threads; t++) threads.emplace_back(host, t + 1);
   for (auto& t : threads) t.join();
-  EXPECT_EQ(device().sync_all(), GW_OK);
+  EXPECT_EQ(device().host_access({}, GW_READ), GW_OK);
   for (int i = 0; i < 3; i++) EXPECT_TRUE(std::equal(model[i].begin(), model[i].end(), arrays[i].p)) << "array " << i;
+  config_for_tests().lazy_sync = false;
 }
 TEST(FastPaths, RandomProgramsOfOneThread) { random_programs(1, 300); }
 TEST(FastPaths, RandomProgramsOfThreeThreads) { random_programs(3, 100); }
+TEST(FastPaths, RandomProgramsWithLazySyncs) {
+  random_programs(1, 200, true);
+  random_programs(3, 60, true);
+}
 
 }  // namespace

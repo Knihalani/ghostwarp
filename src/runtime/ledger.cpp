@@ -197,7 +197,7 @@ std::vector<Range> known_ranges(State& s) {
   return v;
 }
 
-bool may_have_shadow(const AllocInfo& a) { return !host_writable(a.flags) && !(a.flags & kRegistered); }
+bool may_have_shadow(const AllocInfo& a) { return !host_writable(a.flags) && arena_window().contains(a.range); }  // not registered memory
 
 }  // namespace
 

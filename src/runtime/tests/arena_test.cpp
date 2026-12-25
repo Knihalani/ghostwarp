@@ -1,5 +1,6 @@
 // Allocation, lookup, colours, registration, scratch memory.
 #include "runtime/arena.h"
+#include "runtime/arena_internal.h"
 
 #include <atomic>
 #include <cstring>
@@ -125,6 +126,25 @@ TEST(Arena, LookupsWhileOtherThreadsAllocate) {
     }
   }
   for (auto& t : threads) t.join();
+}
+
+TEST(Arena, FlagsAreShownAsTheyWereGiven) {
+  static char foreign[64];
+  const auto flags_of = [](void* p) {
+    rt::AllocInfo a{};
+    EXPECT_TRUE(rt::arena_find(uintptr_t(p), &a));
+    return a.flags;
+  };
+  for (const uint32_t flags : {uint32_t(GW_MEM_DEVICE), uint32_t(GW_MEM_HOST), uint32_t(GW_MEM_MANAGED)}) {
+    void* p = rt::arena_alloc(100, flags);
+    EXPECT_EQ(flags_of(p), flags);
+    rt::arena_mark(uintptr_t(p), rt::kDying);
+    EXPECT_EQ(flags_of(p), flags) << "nobody else needs to know that it will be freed soon";
+    rt::arena_free(p);
+    ASSERT_EQ(rt::arena_register(foreign, sizeof foreign, flags), GW_OK);
+    EXPECT_EQ(flags_of(foreign), flags);
+    EXPECT_EQ(rt::arena_unregister(foreign), GW_OK);
+  }
 }
 
 TEST(Arena, OwnMemoryCannotBeRegistered) {

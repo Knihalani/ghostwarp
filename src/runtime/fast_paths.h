@@ -88,6 +88,10 @@ class FastPaths {
   uint64_t pending() const;
   uint64_t pending(StreamId s) const { return recording() && pattern_.step[0].stream == s ? pending() : 0; }
   double ns_per_launch() const { return ns_per_launch_; }  // locked; an estimate
+  // Locked. The pattern was checked for launches that write pinned memory when it began, but a pointer that advances may arrive there later.
+  bool may_reach_pinned_memory() const;
+  // Locked. May the recording thread, if there is one, skip its device syncs?
+  void set_lazy(bool on);
 
   // The slow path has seen a launch. When it sees a pattern, or the beginning of a known loop, it starts to record. Locked.
   void observe(HostThread& me, const SeenLaunch& l);
@@ -132,6 +136,7 @@ class FastPaths {
   uint64_t harvested_ = 0;           // launches moved into the log since the start
   uint64_t interrupted_at_ = 0;      // launches recorded when interrupt() was called last
   double ns_per_launch_ = 0;
+  bool moves_pointers_ = false;      // some pointer parameter has a stride
   std::atomic<uint32_t> generation_{0};  // counts forget_kernel()
 };
 

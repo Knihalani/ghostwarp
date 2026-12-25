@@ -16,12 +16,13 @@ inline uint64_t new_stamp() { return g_last_stamp.fetch_add(1, std::memory_order
 bool charge_memory(size_t bytes);    // false: over the limit. May give cached memory back to the system
 void discharge_memory(size_t bytes);
 
-// More internal flags in AllocInfo::flags, next to kEscaped.
-inline constexpr uint32_t kDying = 1u << 30;       // a free has been submitted
-inline constexpr uint32_t kRegistered = 1u << 29;  // foreign memory, not from the arena
+// Another flag for arena_fetch_mark: a free has been submitted. arena_find does not show it.
+inline constexpr uint32_t kDying = 1u << 30;
 
 Range arena_window();                // where all allocations of the arena are
-uint64_t arena_managed_allocations();  // how many GW_MEM_MANAGED allocations there are
+// How many allocations and registrations there are with GW_MEM_HOST and with GW_MEM_MANAGED.
+uint64_t arena_host_allocations();
+uint64_t arena_managed_allocations();
 // Adds flags to the allocation that contains p and returns the flags it had. ~0u if there is none.
 uint32_t arena_fetch_mark(uintptr_t p, uint32_t flags);
 
@@ -29,6 +30,7 @@ uint32_t arena_fetch_mark(uintptr_t p, uint32_t flags);
 bool registry_find(uintptr_t p, AllocInfo* out);
 uint32_t registry_fetch_mark(uintptr_t p, uint32_t flags);
 uint64_t registry_host_allocations();
+uint64_t registry_managed_allocations();
 // For Device::unregister_async: finds errors at submission, and marks one registration of p. arena_unregister removes it when the log gets there.
 gwResult registry_begin_unregister(void* p);
 

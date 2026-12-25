@@ -53,7 +53,7 @@ struct Record {
       const uint32_t f = flags.load(std::memory_order_acquire);
       if (id.load(std::memory_order_relaxed) != before) continue;
       if (p < a || p - a >= n) return false;
-      *out = {{a, a + n}, f, before};
+      *out = {{a, a + n}, f & ~kDying, before};
       return true;
     }
   }
@@ -115,6 +115,7 @@ class Arena {
   }
   bool owns(uintptr_t p) const { return p - window_ < window_bytes_; }
   Range window() const { return {window_, window_ + window_bytes_}; }
+  uint64_t host() const { return host_.load(std::memory_order_relaxed); }
   uint64_t managed() const { return managed_.load(std::memory_order_relaxed); }
 
  private:
@@ -150,8 +151,8 @@ class Arena {
   struct Block { Record* record; uintptr_t lo; };
   std::vector<Block> free_blocks_[kClasses];
   uint32_t colour_ = 0;
-  uint64_t limit_ = 0, live_ = 0, peak_ = 0, host_ = 0;
-  std::atomic<uint64_t> managed_{0};
+  uint64_t limit_ = 0, live_ = 0, peak_ = 0;
+  std::atomic<uint64_t> host_{0}, managed_{0};
 };
 
 Arena::Arena() {
@@ -391,7 +392,7 @@ bool Arena::release(void* p) {
 
 ArenaStats Arena::stats() {
   std::lock_guard lock(mu_);
-  return {live_, resident_free_ * kGranule, limit_, peak_, host_ + registry_host_allocations()};
+  return {live_, resident_free_ * kGranule, limit_, peak_, arena_host_allocations()};
 }
 
 }  // namespace
@@ -417,7 +418,8 @@ uint32_t arena_fetch_mark(uintptr_t p, uint32_t flags) {
 }
 void arena_mark(uintptr_t p, uint32_t flags) { arena_fetch_mark(p, flags); }
 Range arena_window() { return Arena::get().window(); }
-uint64_t arena_managed_allocations() { return Arena::get().managed(); }
+uint64_t arena_host_allocations() { return Arena::get().host() + registry_host_allocations(); }
+uint64_t arena_managed_allocations() { return Arena::get().managed() + registry_managed_allocations(); }
 ArenaStats arena_stats() { return Arena::get().stats(); }
 
 bool charge_memory(size_t bytes) { return Arena::get().charge(bytes); }

@@ -35,7 +35,8 @@ struct Mix {
   static void code(const gw::GwLaunch* l, gw::WorkerCtx*, uint64_t b, uint64_t e) {
     const Params p = *static_cast<const Params*>(l->params);
     if (uintptr_t(p.dst) < 4096) write_to_wild_address(uintptr_t(p.dst));
-    for (uint64_t i = b * l->threads_per_block; i < e * l->threads_per_block; i++) p.dst[i] = p.dst[i] * 3 + p.src[i] + p.add;
+    // An atomic store, because some tests watch the memory while kernels run. Two launches at the same time are still a data race.
+    for (uint64_t i = b * l->threads_per_block; i < e * l->threads_per_block; i++) __atomic_store_n(&p.dst[i], p.dst[i] * 3 + p.src[i] + p.add, __ATOMIC_RELAXED);
   }
   gwResult launch(uint32_t* dst, const uint32_t* src, uint32_t add, gw::rt::StreamId s = 0) {
     void* args[] = {&dst, &src, &add};
@@ -68,7 +69,11 @@ class TestExecutor final : public gw::rt::Executor {
     if (c_.learns) learn();
     return f;
   }
-  gw::rt::Admission admit(const gw::rt::LaunchOp&) override { return {c_.est_ns, true, c_.writes_host, c_.company}; }
+  gw::rt::Admission admit(const gw::rt::LaunchOp& op) override {
+    gw::rt::AllocInfo a{};
+    const bool pinned = gw::rt::arena_find(uintptr_t(static_cast<const Mix::Params*>(op.launch.params)->dst), &a) && (a.flags & GW_MEM_HOST);
+    return {c_.est_ns, true, c_.writes_host || pinned, c_.company};
+  }
   bool wants_more(gw::rt::OpLog&) override { return c_.more; }
 
  private:
