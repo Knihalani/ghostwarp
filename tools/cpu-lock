@@ -6,9 +6,13 @@
 #
 # Shared jobs live in a freezer cgroup. A benchmark does not wait for them to
 # finish: it freezes them, runs, and thaws them, so a long or hung job delays
-# nobody. Between two benchmarks shared jobs get at least as much time as the
+# nobody. Between two benchmarks shared jobs get at least twice the time the
 # last benchmark took. Nested calls run directly. Without a writable freezer
 # cgroup, benchmarks wait until the shared jobs have finished.
+#
+# Shared jobs start in the order they arrived. GW_LOCK_PRIORITY=1 is for work
+# others are waiting for (publishing): it has two slots of its own, and other
+# shared jobs run at a lower CPU priority. Do not keep a slot while idle.
 #
 # Limits, after which the command is terminated: GW_LOCK_MAX seconds for shared
 # jobs (default 1200), GW_LOCK_EXCL_MAX for exclusive ones (default 90).
@@ -33,20 +37,29 @@ explain() { # exit status of `timeout`, limit
 }
 
 if [[ $mode == shared ]]; then
+  kind=slot; nice=5
+  if [[ ${GW_LOCK_PRIORITY:-0} == 1 ]]; then kind=priority; slots=2; nice=0; fi
+  # Waiters line up at the queue file; only the first of them looks for a slot.
+  exec 8>"$dir/v4-queue-$kind"
+  if ! flock -n 8; then
+    echo "cpu-lock: waiting for a slot (publishing with gwteam needs no lock around it, it has its own slots)" >&2
+    flock 8
+  fi
   while :; do
     for ((i = 0; i < slots; i++)); do
-      exec 6>"$dir/v3-slot$i"
+      exec 6>"$dir/v3-$kind$i"
       if flock -n 6; then break 2; fi
     done
-    exec 6>"$dir/v3-slot$((RANDOM % slots))"
-    if flock -w 2 6; then break; fi
+    exec 6>"$dir/v3-$kind$((RANDOM % slots))"
+    if flock -w 1 6; then break; fi
   done
+  exec 8>&-
   if ((!freezer)); then exec 9>"$dir/v3-main"; flock -s 9; fi
   max=${GW_LOCK_MAX:-1200}; rc=0
   (
     # Joining fails while the group is frozen: a benchmark is running, so wait.
     if ((freezer)); then until echo "$BASHPID" 2>/dev/null >"$cg/cgroup.procs"; do sleep 0.2; done; fi
-    exec timeout --foreground -k 10 "$max" "$@" 6>&- 9>&-
+    exec nice -n "$nice" timeout --foreground -k 10 "$max" "$@" 6>&- 9>&-
   ) || rc=$?
   explain "$rc" "$max"
 fi
@@ -57,7 +70,7 @@ exec 7>"$dir/v3-order"; flock -x 7
 max=${GW_LOCK_EXCL_MAX:-90}; rc=0
 if ((freezer)); then
   read -r ended took 2>/dev/null <"$dir/v3-last" || { ended=0; took=0; }
-  while [[ -s $cg/cgroup.procs || -n $(head -c1 "$cg/cgroup.procs") ]] && ((EPOCHSECONDS < ended + took)); do sleep 0.2; done
+  while [[ -s $cg/cgroup.procs || -n $(head -c1 "$cg/cgroup.procs") ]] && ((EPOCHSECONDS < ended + 2 * took)); do sleep 0.2; done
   thaw() { echo THAWED >"$cg/freezer.state"; }
   trap thaw EXIT
   # If this shell dies without running its trap, the guard thaws the others.
