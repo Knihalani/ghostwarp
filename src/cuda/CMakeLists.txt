@@ -22,6 +22,9 @@ set_target_properties(cuda_driver PROPERTIES OUTPUT_NAME cuda SOVERSION 1 VERSIO
 gw_cuda_library(nvrtc nvrtc.cpp)
 set_target_properties(nvrtc PROPERTIES SOVERSION 12 VERSION 12.1.0)
 
+add_library(cudadevrt STATIC cudadevrt.cpp)
+set_target_properties(cudadevrt PROPERTIES ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_LIBRARY_OUTPUT_DIRECTORY})
+
 add_executable(gwcc gwcc.cpp fatbin.cpp)
 target_link_libraries(gwcc PRIVATE gw_flags)
 set_target_properties(gwcc PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${GW_TOOLKIT}/bin)
@@ -47,7 +50,7 @@ add_custom_command(OUTPUT ${GW_TOOLKIT}/.links
   COMMAND ${CMAKE_COMMAND} -E create_symlink ${CMAKE_LIBRARY_OUTPUT_DIRECTORY} ${GW_TOOLKIT}/lib64
   COMMAND ${CMAKE_COMMAND} -E touch ${GW_TOOLKIT}/.links VERBATIM)
 add_custom_target(toolkit ALL DEPENDS ${GW_TOOLKIT}/.links ${GW_TOOLKIT}/nvvm/libdevice/libdevice.10.bc)
-add_dependencies(toolkit gwcc cudart cuda_driver nvrtc)
+add_dependencies(toolkit gwcc cudart cuda_driver nvrtc cudadevrt)
 
 gw_test(cuda SOURCES tests/contract_test.cpp tests/fatbin_test.cpp LIBS gw_cuda_registry)
 if(GW_BUILD_TESTS)
@@ -56,6 +59,8 @@ if(GW_BUILD_TESTS)
   add_dependencies(test_cuda_driver toolkit)  # NVRTC runs gwcc
   add_test(NAME cuda.gwcc COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/gwcc_test.sh ${GW_TOOLKIT}/bin/gwcc)
   set_tests_properties(cuda.gwcc PROPERTIES LABELS cuda.gwcc TIMEOUT 120 ENVIRONMENT "GW_CACHE=off;GW_CLANG=${GW_CLANGXX}")
+  add_test(NAME cuda.cmake_project COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake_project_test.sh ${GW_TOOLKIT} ${GW_CLANGXX})
+  set_tests_properties(cuda.cmake_project PROPERTIES LABELS cuda.gwcc TIMEOUT 120 ENVIRONMENT GW_CACHE=off)
   add_subdirectory(${GW_TOOLKIT_SOURCE}/examples ${CMAKE_BINARY_DIR}/examples)
   add_subdirectory(tests/programs)
   add_subdirectory(${PROJECT_SOURCE_DIR}/tests/programs ${CMAKE_BINARY_DIR}/tests/cuda_programs)
@@ -64,6 +69,7 @@ endif()
 # cmake --install: <prefix>/toolkit is complete and can be moved.
 set(to toolkit)  # relative, so that cmake --install --prefix works
 install(TARGETS ghostwarp cudart cuda_driver nvrtc LIBRARY DESTINATION ${to}/lib64)
+install(TARGETS cudadevrt ARCHIVE DESTINATION ${to}/lib64)
 install(TARGETS gwcc RUNTIME DESTINATION ${to}/bin)
 foreach(tool nvcc ptxas fatbinary)
   install(FILES ${GW_TOOLKIT}/bin/${tool} DESTINATION ${to}/bin)

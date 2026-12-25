@@ -193,7 +193,8 @@ void note_denormals(const rt::LaunchOp& op, jit::Estimate est, uint64_t ns, uint
   }
   char factor[64] = "";
   const double slowdown = est.trusted && est.ns > 0 ? double(ns) * slots / est.ns : 0;
-  if (slowdown > 1.2) std::snprintf(factor, sizeof factor, " (this launch took %.1fx its usual time)", slowdown);
+  // The time of a tiny launch is mostly the overhead of launching, so the factor would say nothing about denormals.
+  if (slowdown > 1.2 && est.ns > 1e5) std::snprintf(factor, sizeof factor, " (this launch took %.1fx its usual time)", slowdown);
   log(1, "kernel %s computes with fp32 denormals, which are slow on this CPU%s; GW_CONTRACT=ftz treats them as zero", op.plan->info->name.c_str(), factor);
 }
 

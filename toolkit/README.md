@@ -11,6 +11,14 @@ Compile and run a CUDA program:
 
     build/release/toolkit/bin/gwcc toolkit/examples/matmul.cu -o matmul && ./matmul
 
+CMake projects with `LANGUAGES CUDA` work with clang as the CUDA compiler:
+
+    cmake -DCMAKE_CUDA_COMPILER=clang++-18 -DCMAKE_CXX_COMPILER=clang++-18 -DCUDAToolkit_ROOT=$PWD/build/release/toolkit \
+          -DCMAKE_CUDA_RUNTIME_LIBRARY=Shared -DCMAKE_CUDA_ARCHITECTURES=70 ...
+
+and need `<toolkit>/lib64` in `LD_LIBRARY_PATH` or in the run path when they run. Targets with .cu and .cpp files also need the property
+`LINKER_LANGUAGE CUDA`. gwcc or nvcc as `CMAKE_CUDA_COMPILER` has no test.
+
 `cmake --install build/release --prefix <dir>` puts a complete copy in `<dir>/toolkit`, which can be moved.
 
 Known limit: a shared library with CUDA code should call `cudaDeviceSynchronize` before it is closed with `dlclose`. If launches that use its variables are

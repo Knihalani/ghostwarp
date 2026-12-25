@@ -21,7 +21,7 @@ function(gw_program name source)  # further arguments: compiler options
   set_tests_properties(programs.${name} PROPERTIES LABELS programs TIMEOUT 240 ENVIRONMENT GW_CACHE=off)
 endfunction()
 
-foreach(name linear grids graphs parallel numerics language runtime solvers mathcalls)
+foreach(name linear grids graphs parallel numerics language runtime solvers mathcalls images)
   gw_program(${name} ${name})
 endforeach()
 gw_program(solvers_f64 solvers -DDOUBLE)

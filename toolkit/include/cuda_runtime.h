@@ -4,8 +4,13 @@
 #include "builtin_types.h"
 #include "channel_descriptor.h"
 #include "cuda_runtime_api.h"
+#include "driver_functions.h"
 #include "vector_functions.h"
 #if defined(__CUDA__)
+/* new and delete in kernels: clang defines them in its own <new>, by malloc and free, which it declares later than this */
+extern "C" __device__ void *malloc(size_t) __attribute__((nothrow, malloc));
+extern "C" __device__ void free(void *) __attribute__((nothrow));
+#include <new>
 #include "gw_minmax.h"
 #endif
 #if defined(__cplusplus)

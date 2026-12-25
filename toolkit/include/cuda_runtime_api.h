@@ -3,6 +3,7 @@
 #define CUDART_VERSION 12010
 #include "crt/host_defines.h"
 #include "builtin_types.h"
+#define CUDART_CB /* the calling convention of callbacks: only Windows has one */
 #ifdef __cplusplus
 #define __GW_DEF(x) = x
 extern "C" {

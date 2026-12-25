@@ -3,7 +3,7 @@ set(gwcc ${CMAKE_COMMAND} -E env GW_CLANG=${GW_CLANGXX} ${GW_TOOLKIT}/bin/gwcc -
 file(GLOB_RECURSE toolkit_headers CONFIGURE_DEPENDS ${GW_TOOLKIT_SOURCE}/include/*)
 set(needs ${toolkit_headers} ${GW_TOOLKIT_SOURCE}/examples/check.h gwcc ${GW_TOOLKIT}/.links ${GW_TOOLKIT}/nvvm/libdevice/libdevice.10.bc)
 set(programs)
-foreach(name faults threads)
+foreach(name faults threads runtime_calls)
   set(program ${CMAKE_CURRENT_BINARY_DIR}/${name})
   add_custom_command(OUTPUT ${program} COMMAND ${gwcc} ${CMAKE_CURRENT_SOURCE_DIR}/${name}.cu -o ${program}
     DEPENDS ${name}.cu ${needs} COMMENT "gwcc ${name}.cu" VERBATIM)
@@ -23,6 +23,6 @@ add_test(NAME cuda.programs.plugin COMMAND cuda_plugin_host ${plugin})
 add_test(NAME cuda.programs.warm_cache COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/warm_cache_test.sh ${CMAKE_BINARY_DIR}/examples/lambdas)
 set_tests_properties(cuda.programs.warm_cache PROPERTIES LABELS cuda.programs TIMEOUT 120)
 
-set_tests_properties(cuda.programs.faults cuda.programs.threads cuda.programs.plugin PROPERTIES LABELS cuda.programs TIMEOUT 120 ENVIRONMENT GW_CACHE=off)
+set_tests_properties(cuda.programs.faults cuda.programs.threads cuda.programs.runtime_calls cuda.programs.plugin PROPERTIES LABELS cuda.programs TIMEOUT 120 ENVIRONMENT GW_CACHE=off)
 add_custom_target(cuda_test_programs ALL DEPENDS ${programs} ${plugin})
 add_dependencies(cuda_test_programs toolkit)
