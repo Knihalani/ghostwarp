@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -41,7 +42,9 @@ struct Registry {
   std::vector<Program*> unindexed;  // programs whose functions are not in `stubs` yet
   std::unordered_map<const void*, std::pair<Program*, std::string>> stubs;
   std::unordered_map<const void*, StubLayout*> layouts;
-  std::unordered_map<const void*, size_t> variables;  // device storage (= host shadow) -> size
+  std::unordered_map<const void*, std::pair<Program*, size_t>> variables;  // by device storage (= host shadow)
+  int unloading = 0;  // modules of closed libraries that are not gone yet, see unregister
+  std::condition_variable_any unloaded;
   std::vector<std::pair<const char*, const char*>> managed_sections;
 };
 // Never destroyed: fat binaries are unregistered from atexit handlers, in an order we do not control.
@@ -65,8 +68,11 @@ void report_load_failure(gwResult r) {
   std::fprintf(stderr, "ghostwarp: cannot load the device code of this program: %s: %s\n", gwErrorName(r), detail);
 }
 
-// Loads the images and gives every registered variable its host shadow as device storage. Called with the registry locked.
-gwResult load(Program& p) {
+// Loads the images and gives every registered variable its host shadow as device storage. Called with the registry locked, once.
+gwResult load(Program& p, std::unique_lock<std::recursive_mutex>& lock) {
+  if (p.loaded) return p.status;
+  // A closed library may have had its variables where this one has them now.
+  registry().unloaded.wait(lock, [] { return registry().unloading == 0; });
   if (p.loaded) return p.status;
   p.loaded = true;
   std::vector<std::string> texts;
@@ -126,13 +132,23 @@ void register_managed_section(const void* begin, const void* end) {
 void register_end(void** handle) {
   watch_for_exit();
   Registry& r = registry();
-  std::lock_guard lock(r.mutex);
+  std::unique_lock lock(r.mutex);
   Program* const p = program_of(handle);
   r.unindexed.push_back(p);
-  for (const Variable& v : p->variables) r.variables[v.storage] = v.bytes;
-  if (!p->variables.empty()) load(*p);
+  for (const Variable& v : p->variables) r.variables[v.storage] = {p, v.bytes};
+  if (p->variables.empty()) return;
+  if (r.unloading == 0) {
+    load(*p, lock);
+  } else if (std::any_of(p->variables.begin(), p->variables.end(), [](const Variable& v) { return v.kind == VarKind::Managed; })) {
+    // Waiting here could be for ever, see unregister. The first launch or symbol lookup loads the program.
+    std::fprintf(stderr, "ghostwarp: a library with __managed__ variables was loaded while another one is still being unloaded: "
+                         "their initial values appear at the first launch from it\n");
+  }
 }
 
+// In a dlclose the calling thread holds the lock of the dynamic loader. Unloading a module waits until none of its kernels is being compiled, and the
+// compiling thread may need that lock (every first use of a thread_local object with a destructor does). So only launches that
+// use the library's variables are waited for here, and another thread does the rest.
 void unregister(void** handle) {
   Registry& r = registry();
   std::lock_guard lock(r.mutex);
@@ -148,8 +164,19 @@ void unregister(void** handle) {
       r.layouts.erase(it);
     }
   }
-  for (const Variable& v : p->variables) r.variables.erase(v.storage);
-  if (p->module) gwModuleUnload(p->module);
+  for (const Variable& v : p->variables) {
+    r.variables.erase(v.storage);
+    if (p->module && v.bytes) gwHostAccess(v.storage, v.bytes, GW_READ_WRITE);  // afterwards nothing pending uses it
+  }
+  if (p->module) {
+    r.unloading++;
+    std::thread([module = p->module] {
+      gwModuleUnload(module);
+      std::lock_guard done(registry().mutex);
+      registry().unloading--;
+      registry().unloaded.notify_all();
+    }).detach();
+  }
   delete p;
 }
 
@@ -162,7 +189,8 @@ void watch_for_exit() {
       if (!main_thread) return;  // this thread ends, not the process
       // On a new thread, because the engine's own thread_local objects of this one may be gone already.
       std::thread([] { gwQuiesce(); }).join();
-      std::lock_guard lock(registry().mutex);
+      std::unique_lock lock(registry().mutex);
+      registry().unloaded.wait(lock, [] { return registry().unloading == 0; });
       registry().exiting = true;
     }
   };
@@ -171,16 +199,16 @@ void watch_for_exit() {
 }
 
 gwResult module_of(void** handle, gwModule* out) {
-  std::lock_guard lock(registry().mutex);
+  std::unique_lock lock(registry().mutex);
   Program& p = *program_of(handle);
-  const gwResult r = load(p);
+  const gwResult r = load(p, lock);
   if (r == GW_OK) *out = p.module;
   return r;
 }
 
 gwResult layout_of(const void* stub, const StubLayout** out) {
   Registry& r = registry();
-  std::lock_guard lock(r.mutex);
+  std::unique_lock lock(r.mutex);
   if (auto it = r.layouts.find(stub); it != r.layouts.end()) { *out = it->second; return GW_OK; }
   for (Program* p : r.unindexed) {
     for (const Function& f : p->functions) r.stubs[f.stub] = {p, f.name};
@@ -189,7 +217,7 @@ gwResult layout_of(const void* stub, const StubLayout** out) {
   const auto it = r.stubs.find(stub);
   if (it == r.stubs.end()) return GW_ERROR_INVALID_DEVICE_FUNCTION;
   const auto& [program, name] = it->second;
-  if (const gwResult e = load(*program); e != GW_OK) return e;
+  if (const gwResult e = load(*program, lock); e != GW_OK) return e;
 
   gwFunction f;
   if (const gwResult e = gwRegisterStub(stub, program->module, name.c_str()); e != GW_OK) return e;
@@ -213,11 +241,13 @@ gwResult layout_of(const void* stub, const StubLayout** out) {
 
 gwResult variable_of(const void* shadow, void** storage, size_t* bytes) {
   Registry& r = registry();
-  std::lock_guard lock(r.mutex);
+  std::unique_lock lock(r.mutex);
   const auto it = r.variables.find(shadow);
   if (it == r.variables.end()) return GW_ERROR_NOT_FOUND;
+  const auto [program, size] = it->second;
+  load(*program, lock);  // a failure has been reported; launches return it
   *storage = const_cast<void*>(shadow);
-  *bytes = it->second;
+  *bytes = size;
   return GW_OK;
 }
 

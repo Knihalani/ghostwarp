@@ -11,6 +11,12 @@ Compile and run a CUDA program:
 
     build/release/toolkit/bin/gwcc toolkit/examples/matmul.cu -o matmul && ./matmul
 
+`cmake --install build/release --prefix <dir>` puts a complete copy in `<dir>/toolkit`, which can be moved.
+
+Known limit: a shared library with CUDA code should call `cudaDeviceSynchronize` before it is closed with `dlclose`. If launches that use its variables are
+still pending and their kernel has not been compiled yet, `dlclose` stalls for about 50 seconds: it holds a lock of the dynamic loader that the compiler
+needs. The engine then gives up on that compilation and says so.
+
 `examples/` holds programs that check their own results. They run as tests: `ctest -L cuda`.
 
 Owned by module cuda.

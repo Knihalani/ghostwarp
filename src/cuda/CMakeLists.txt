@@ -11,6 +11,7 @@ function(gw_cuda_library target)
   add_library(${target} SHARED ${ARGN})
   target_include_directories(${target} SYSTEM PRIVATE ${GW_TOOLKIT_SOURCE}/include)
   target_link_libraries(${target} PRIVATE gw_cuda_registry ${CMAKE_DL_LIBS})
+  target_link_options(${target} PRIVATE LINKER:-z,nodelete)  # its threads may outlive the dlclose of the last library that uses it
   set_target_properties(${target} PROPERTIES INSTALL_RPATH "$ORIGIN")
 endfunction()
 
