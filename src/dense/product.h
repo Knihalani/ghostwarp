@@ -40,6 +40,12 @@ inline bool run_chunks(int64_t chunks, double estimated_ns, rt::RegionFn fn, voi
 }
 constexpr int64_t kMaxChunks = 60000;
 
+// The one tile configuration of the library (tiles.h), registered with the pool. Only if isa() == Isa::Amx.
+uint32_t amx_configuration();
+
+// Adds a finished block of fp32 sums (kBlockRow elements per row, used as workspace) to C, which gets its factor beta with the `first` one.
+void deliver_block(const Output& out, float* block, int64_t i, int64_t j, int32_t m, int32_t n, bool first, bool last);
+
 // The tasks of one region: blocks of rows times parts of the columns. All tasks of a block of rows are neighbours, so that a slot packs it once. There are enough of
 // them for stealing to even out, and none is shorter than a few microseconds if that can be helped.
 class TaskGrid {
@@ -98,5 +104,14 @@ Status bf16_product(const Product& p, int parts, void* workspace, Report* report
 size_t bf16_packed_bytes(bool is_a, int64_t rows, int64_t cols, int parts);
 Status bf16_pack(PackedMatrix* out, const Operand& x, int parts);
 Operand bf16_source(const PackedMatrix& m);            // the copy that blocks without tiles read
+
+// gemm_digits.cpp: 24-bit fixed point in int8 digits. Only with AMX, and without packed operands.
+size_t digits_workspace(const Product& p);
+Status digits_product(const Product& p, void* workspace, Report* report);
+Status digits_suit(const Product& p, bool* suit);      // looks at a part of the operands, which have at least 32 rows and columns
+
+// gemm_int.cpp: integers. Operands are plain, alpha and beta integers.
+size_t int_workspace(const Product& p);
+Status int_product(const Product& p, void* workspace);
 
 }  // namespace gw::dense

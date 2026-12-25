@@ -1,4 +1,6 @@
 // gemm.cpp - the entry points gemm(), pack() and their companions: checks the descriptor and chooses the driver.
+#include <cmath>
+
 #include "dense/check.h"
 #include "dense/product.h"
 #include "ghostwarp/dense.h"
@@ -55,13 +57,18 @@ Status check(const GemmDesc& d) {
 bool supported(const GemmDesc& d) {
   if (is_float(d.in) != is_float(d.out)) return false;
   if (d.in == Dtype::F64 || d.out == Dtype::F64) return d.in == d.out;
-  if (d.contract == Contract::EXACT && d.out != Dtype::F32) return false;            // sums rounded to 16 bits after every step
-  return is_float(d.in);
+  if (!is_float(d.in)) {
+    // Exact modulo 2^32 under every contract. Packed operands and sums of matrices are only for floating point.
+    const auto whole = [](double x) { return std::nearbyint(x) == x && std::abs(x) <= 0x1p32; };
+    const auto plain = [](const SrcSum& s) { return s.n == 1 && s.t[0].coef == 1; };
+    return d.out == Dtype::S32 && !d.pA && !d.pB && plain(d.A) && plain(d.B) && d.C.n == 1 && d.C.t[0].coef == 1 && whole(d.alpha) && whole(d.beta);
+  }
+  return d.contract != Contract::EXACT || d.out == Dtype::F32;                        // else sums would be rounded to 16 bits after every step
 }
 
 // What computes a product.
 struct Driver {
-  enum Kind { Chain, Bf16 } kind = Chain;
+  enum Kind { Chain, Bf16, Digits, Integers } kind = Chain;
   Arithmetic arithmetic = kFma;                      // Chain
   int parts = 0;                                     // Bf16
   Tier tier() const { return kind == Chain && isa() == Isa::Amx ? Tier::AVX512 : tier_of(isa()); }
@@ -104,14 +111,26 @@ Product make_product(const GemmDesc& d) {
 
 // The choice depends on the shape and the processor, never on the number of slots, because the results of the drivers differ within the contract.
 Driver driver_for(const Product& p) {
+  if (is_integer(p.A.type)) return {Driver::Integers, kFma, 0};
   if (p.K == 0) return {Driver::Chain, kFma, 0};
   const Driver large = driver_for_large(p.A.type, p.contract, p.rounding);
   if (p.pA || p.pB || large.kind == Driver::Chain || large.parts < 3) return large;
   // Splitting costs time in proportion to the operands, and tiles are always computed whole.
-  return p.M >= 64 && p.N >= 64 && p.K >= 64 && p.M * p.N * p.K >= (int64_t(1) << 24) ? large : Driver{Driver::Chain, kFmaSums, 0};
+  if (p.M < 64 || p.N < 64 || p.K < 64 || p.M * p.N * p.K < (int64_t(1) << 24)) return {Driver::Chain, kFmaSums, 0};
+  // Fixed point needs some length for its rounding errors to average out.
+  return p.contract == Contract::FP32_FAITHFUL_INT8 && p.K >= 512 ? Driver{Driver::Digits, kFma, 0} : large;
 }
 
-size_t workspace_of(const Product& p, const Driver& driver) { return driver.kind == Driver::Chain ? chain_workspace(p, driver.arithmetic) : bf16_workspace(p, driver.parts); }
+constexpr Driver kThreeParts{Driver::Bf16, kFma, 3};
+size_t workspace_of(const Product& p, const Driver& driver) {
+  switch (driver.kind) {
+    case Driver::Chain: return chain_workspace(p, driver.arithmetic);
+    case Driver::Bf16: return bf16_workspace(p, driver.parts);
+    case Driver::Digits: return std::max(digits_workspace(p), bf16_workspace(p, kThreeParts.parts));   // the operands decide which it will be
+    case Driver::Integers: return int_workspace(p);
+  }
+  return 0;
+}
 
 }  // namespace
 
@@ -136,18 +155,42 @@ Status gemm(const GemmDesc& d, void* workspace, size_t workspace_bytes, Report* 
   if (const Status s = check(d); s != Status::OK) return s;
   if (!supported(d)) return Status::UNSUPPORTED;
   const Product p = make_product(d);
-  const Driver driver = driver_for(p);
-  if (report) *report = {driver.tier(), driver.kind == Driver::Bf16 && driver.parts == 3 ? Contract::FP32_FAITHFUL_BF16X3 : d.in == Dtype::F64 ? Contract::EXACT : d.contract, 0, 0};
+  Driver driver = driver_for(p);
+  if (report) *report = {driver.tier(), d.in == Dtype::F64 || !is_float(d.in) ? Contract::EXACT : d.contract, 0, 0};
   if (d.M == 0 || d.N == 0) return Status::OK;
   if (workspace_bytes < workspace_of(p, driver) || uintptr_t(workspace) % 64) return Status::WORKSPACE_TOO_SMALL;
   const CallScope scope;
-  return driver.kind == Driver::Chain ? chain_product(p, driver.arithmetic, workspace) : bf16_product(p, driver.parts, workspace, report);
+  if (driver.kind == Driver::Digits) {
+    bool suit = false;
+    if (const Status s = digits_suit(p, &suit); s != Status::OK) return s;
+    if (!suit) driver = kThreeParts;
+  }
+  if (report && driver.kind == Driver::Bf16 && driver.parts == 3) report->used = Contract::FP32_FAITHFUL_BF16X3;
+  switch (driver.kind) {
+    case Driver::Chain: return chain_product(p, driver.arithmetic, workspace);
+    case Driver::Bf16: return bf16_product(p, driver.parts, workspace, report);
+    case Driver::Digits: return digits_product(p, workspace, report);
+    case Driver::Integers: return int_product(p, workspace);
+  }
+  return Status::UNSUPPORTED;
+}
+
+// Multiply-adds per nanosecond and slot, as measured with products of 1024^3 on Emerald Rapids at about 2.5 GHz, or in proportion to the vector length.
+static double speed(const Driver& driver, Dtype in) {
+  const bool amx = isa() == Isa::Amx;
+  const double lanes = isa() >= Isa::Avx512Base ? 1 : isa() == Isa::Avx2 ? 0.5 : 0.04;
+  switch (driver.kind) {
+    case Driver::Chain: return 65 * lanes * (in == Dtype::F64 ? 0.5 : 1) * (driver.arithmetic == kMulAdd ? 0.55 : 1);
+    case Driver::Bf16: return amx ? (driver.parts == 1 ? 420 : driver.parts == 2 ? 180 : 110) : 40 * lanes / (2 * driver.parts - 1);
+    case Driver::Digits: return 160;
+    case Driver::Integers: return in == Dtype::S32 ? (amx ? 130 : 25 * lanes) : (amx ? 900 : 60 * lanes);
+  }
+  return 1;
 }
 
 double gemm_estimate_ns(const GemmDesc& d) {
-  if (check(d) != Status::OK || !supported(d)) return 0;
-  const double per_cycle = (d.in == Dtype::F64 ? 0.5 : 1.0) * (isa() >= Isa::Avx512Base ? 26 : isa() == Isa::Avx2 ? 13 : 1);
-  return 200 + double(d.M) * double(d.N) * double(d.K) / (per_cycle * 2.5 * usable_slots());
+  if (check(d) != Status::OK || !supported(d) || d.M == 0 || d.N == 0) return 0;
+  return 200 + double(d.M) * double(d.N) * double(d.K) / (speed(driver_for(make_product(d)), d.in) * usable_slots());
 }
 
 size_t packed_bytes(bool is_a, int64_t rows, int64_t cols, Dtype src, Contract c) {

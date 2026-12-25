@@ -1,10 +1,8 @@
-// layers.cpp - interim.
+// layers.cpp - entry points without an implementation yet: small batches, quantised layers, convolution, attention. They say so.
 #include "ghostwarp/dense.h"
 
 namespace gw::dense {
 Status gemm_batch(const BatchDesc&) { return Status::NOT_IMPLEMENTED; }
-Status gemm_u32(int64_t, int64_t, int64_t, const uint32_t*, int64_t, int64_t, const uint32_t*, int64_t, int64_t, uint32_t*, int64_t, int64_t, bool, void*, size_t) { return Status::NOT_IMPLEMENTED; }
-size_t gemm_u32_workspace(int64_t, int64_t, int64_t) { return 0; }
 Status pack_weights_s8(PackedMatrix*, void*, size_t, int64_t, int64_t, const int8_t*, int64_t, const float*, const float*) { return Status::NOT_IMPLEMENTED; }
 size_t packed_weights_s8_bytes(int64_t, int64_t) { return 0; }
 Status linear_bf16(const PackedMatrix&, const uint16_t*, int64_t, float*, int64_t, int64_t, EpilogueFn, void*) { return Status::NOT_IMPLEMENTED; }

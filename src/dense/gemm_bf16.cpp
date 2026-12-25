@@ -27,15 +27,6 @@ Magnitudes summary(const uint32_t* lane_largest) {
 constexpr int64_t kLongestRange = 512;
 constexpr int64_t step_range(int parts) { return parts == 3 ? 256 : kLongestRange; }
 
-uint32_t amx_configuration() {
-  static const uint32_t id = [] {
-    alignas(64) uint8_t config[64] = {1};                       // palette 1
-    for (int tile = 0; tile < 8; tile++) { config[16 + 2 * tile] = 64; config[48 + tile] = 16; }
-    return rt::amx_register_config(config);
-  }();
-  return id;
-}
-
 class Bf16Engine {
  public:
   using Element = float;
@@ -74,11 +65,7 @@ class Bf16Engine {
     kernels_.block[parts_ - 1]({divide_up(k, kGroup), a, b, out, ahead.b, ahead.b_lines, ahead.c, ahead.c_row});
   }
 
-  void deliver(float* block, int64_t i, int64_t j, int32_t m, int32_t n, bool first, bool last) const {
-    const bool plain = p.out.natural() && p.out.type == Dtype::F32 && p.out.alpha == 1 && !(p.out.epilogue && last) && (!first || p.out.beta == 0 || p.out.beta == 1);
-    if (!plain) return p.out.deliver(block, i, j, m, n, first ? float(p.out.beta) : 1.0f, last);
-    chain_kernels().sum_block({static_cast<float*>(element(p.out.mat(), Dtype::F32, i, j)), p.out.mat().rs, block, m, n, !first || p.out.beta != 0});
-  }
+  void deliver(float* block, int64_t i, int64_t j, int32_t m, int32_t n, bool first, bool last) const { deliver_block(p.out, block, i, j, m, n, first, last); }
 
   const Product& p;
   int64_t kc, mc, nc;

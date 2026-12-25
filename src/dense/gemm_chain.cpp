@@ -277,6 +277,21 @@ Status chain_pack(PackedMatrix* out, const Operand& x) {
   return ok ? Status::OK : Status::FAULT;
 }
 
+void deliver_block(const Output& out, float* block, int64_t i, int64_t j, int32_t m, int32_t n, bool first, bool last) {
+  const bool plain = out.natural() && out.type == Dtype::F32 && out.alpha == 1 && !(out.epilogue && last) && (!first || out.beta == 0 || out.beta == 1);
+  if (!plain) return out.deliver(block, i, j, m, n, first ? float(out.beta) : 1.0f, last);
+  chain_kernels().sum_block({static_cast<float*>(element(out.mat(), Dtype::F32, i, j)), out.mat().rs, block, m, n, !first || out.beta != 0});
+}
+
+uint32_t amx_configuration() {
+  static const uint32_t id = [] {
+    alignas(64) uint8_t config[64] = {1};                       // palette 1
+    for (int tile = 0; tile < 8; tile++) { config[16 + 2 * tile] = 64; config[48 + tile] = 16; }
+    return rt::amx_register_config(config);
+  }();
+  return id;
+}
+
 const ChainKernels& chain_kernels() {
   return isa() >= Isa::Avx512Base ? kChainAvx512 : isa() == Isa::Avx2 ? kChainAvx2 : kChainGeneric;
 }

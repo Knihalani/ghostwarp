@@ -3,8 +3,11 @@
 
 #include <immintrin.h>
 
+#include <limits>
+
 #include "base/cpu.h"
 #include "dense/bf16.h"
+#include "dense/digits.h"
 #include "dense/operand.h"
 #include "fixtures.h"
 #include "runtime/pool.h"
@@ -78,6 +81,65 @@ TEST(Bf16Kernels, AllTiersGiveTheSameBits) {
   }
 }
 
+TEST(DigitKernels, FollowTheirDefinition) {
+  // Digits written down one number at a time, and the block they give: sum over the chunks of (sum over p + q <= 2 of d_p e_q 2^(8 (2 - p - q))) * unit * unit.
+  if (isa() != Isa::Amx) GTEST_SKIP() << "needs AMX";
+  const rt::Lead lead;
+  use_tiles();
+  Random random(12);
+  for (int round = 0; round < 12; round++) {
+    const int64_t chunks = 1 + round % kMostChunks, steps = chunks * kDigitChunk - int64_t(random() % kDigitChunk), lanes[2] = {round ? 1 + int64_t(random() % 32) : 32, round ? 1 + int64_t(random() % 32) : 32};
+    std::vector<int32_t> q[2];                                                       // the integers, [lane][step]
+    DigitNote notes[2];
+    std::unique_ptr<char, decltype(&free)> packed[2] = {{nullptr, free}, {nullptr, free}};
+    for (int side = 0; side < 2; side++) {
+      Matrix<float> x(side == 0 ? lanes[0] : steps, side == 0 ? steps : lanes[1], Order::Rows, 3);
+      x.fill([&] { return any_number(random, round * 9 - 50, 2); });
+      if (round == 5) for (int64_t n = 0; n < (side == 0 ? steps : lanes[1]); n++) x(0, n) = 0;
+      q[side].assign(size_t(32 * chunks * kDigitChunk), 0);
+      packed[side].reset(static_cast<char*>(aligned_alloc(64, size_t(chunks * kDigitChunkBytes))));
+      for (int64_t c = 0; c < chunks; c++) {
+        const int64_t k0 = c * kDigitChunk, count = std::min(kDigitChunk, steps - k0);
+        DigitChunk chunk{{}, x.rs, lanes[side], count, packed[side].get() + c * kDigitChunkBytes};
+        for (int64_t g = 0; g * 64 < count; g++) chunk.group[g] = side == 0 ? &x(0, k0 + g * 64) : &x(k0 + g * 64, 0);
+        ChunkScales scales;
+        (side == 0 ? kDigitsAmx.pack_a : kDigitsAmx.pack_b)(chunk, &scales);
+        for (int64_t l = 0; l < 32; l++) {
+          float largest = 0;
+          const auto number = [&](int64_t k) { return side == 0 ? x(l, k0 + k) : x(k0 + k, l); };
+          if (l < lanes[side]) for (int64_t k = 0; k < count; k++) largest = std::max(largest, std::abs(number(k)));
+          ASSERT_EQ(scales.largest[l], std::bit_cast<uint32_t>(largest));
+          const float factor = largest == 0 ? 0 : float(8355709.0 / double(largest));
+          ASSERT_EQ(scales.unit[l], largest == 0 ? 0 : 256 / double(factor));
+          notes[side].unit[c][l] = scales.unit[l];
+          if (l < lanes[side]) for (int64_t k = 0; k < count; k++) q[side][size_t(l * chunks * kDigitChunk + k0 + k)] = int32_t(std::nearbyint(number(k) * factor));
+        }
+      }
+    }
+    alignas(64) float got[1024];
+    kDigitsAmx.block({packed[0].get(), packed[1].get(), &notes[0], &notes[1], chunks, got, nullptr, 0, nullptr, 0});
+    const auto digits = [](int32_t v, int32_t* d) {
+      for (int n = 2; n >= 0; n--) { d[n] = int8_t(uint8_t(v)); v = (v - d[n]) >> 8; }
+      ASSERT_EQ(v, 0);
+    };
+    for (int64_t i = 0; i < 32; i++) for (int64_t j = 0; j < 32; j++) {
+      double sum = 0;
+      for (int64_t c = 0; c < chunks; c++) {
+        int64_t weight[3] = {};
+        for (int64_t k = c * kDigitChunk; k < (c + 1) * kDigitChunk; k++) {
+          int32_t d[3], e[3];
+          digits(q[0][size_t(i * chunks * kDigitChunk + k)], d);
+          digits(q[1][size_t(j * chunks * kDigitChunk + k)], e);
+          for (int p = 0; p < 3; p++) for (int r = 0; p + r < 3; r++) weight[p + r] += d[p] * e[r];
+        }
+        const double part = double(weight[0] * 65536 + weight[1] * 256 + weight[2]) * notes[1].unit[c][j] * notes[0].unit[c][i];
+        sum = c == 0 ? part : sum + part;
+      }
+      ASSERT_EQ(got[i * 32 + j], float(sum)) << "round " << round << " at " << i << "," << j;
+    }
+  }
+}
+
 struct Shape { int64_t M, N, K; };
 
 // Root-mean-square and maximum of |C - AB| / (|a_i| |b_j|) in units of 2^-24, against fp64.
@@ -120,7 +182,7 @@ constexpr Contract kFaithful[] = {Contract::FP32_FAITHFUL_BF16X3, Contract::FP32
 
 TEST(GemmFaithful, IsNoWorseThanFp32) {
   Random random(2);
-  const Shape shapes[] = {{300, 280, 700}, {257, 319, 513}, {10, 500, 90}, {500, 9, 300}, {600, 600, 64}};
+  const Shape shapes[] = {{300, 280, 700}, {257, 319, 513}, {10, 500, 90}, {500, 9, 300}, {600, 600, 64}, {130, 150, 2700}};
   const double sigmas[] = {0, 1, 3, 6};                        // 6: the largest of a thousand numbers carry almost everything
   for (const Shape& s : shapes) for (const double sigma : sigmas) {
     Matrix<float> a(s.M, s.K), b(s.K, s.N), c(s.M, s.N), chain(s.M, s.N);
@@ -137,6 +199,43 @@ TEST(GemmFaithful, IsNoWorseThanFp32) {
       EXPECT_LE(e.max, fp32.max * 1.3 + 1) << s.M << "x" << s.N << "x" << s.K << " sigma " << sigma << " contract " << int(contract);
     }
   }
+}
+
+TEST(GemmFaithful, FixedPointWhereItIsAccurate) {
+  if (isa() != Isa::Amx) GTEST_SKIP() << "needs AMX";
+  Random random(9);
+  const Shape s{300, 290, 1500};
+  Matrix<float> a(s.M, s.K), b(s.K, s.N), c(s.M, s.N), again(s.M, s.N), chain(s.M, s.N);
+  std::normal_distribution<float> normal;
+  a.fill([&] { return normal(random); });
+  b.fill([&] { return normal(random); });
+  const auto run = [&](const char* what, uint32_t most_fallbacks) {
+    Report report;
+    ASSERT_EQ(multiply(describe(a, b, chain, Contract::EXACT)), Status::OK);
+    ASSERT_EQ(multiply(describe(a, b, c, Contract::FP32_FAITHFUL_INT8), &report), Status::OK);
+    EXPECT_EQ(report.used, Contract::FP32_FAITHFUL_INT8) << what;
+    EXPECT_LE(report.fallback_blocks, most_fallbacks) << what;
+    const Error e = error_of(a, b, c), fp32 = error_of(a, b, chain);
+    EXPECT_LE(e.rms, fp32.rms * 1.1 + 0.3) << what;
+    EXPECT_LE(e.max, fp32.max * 1.3 + 1) << what;
+  };
+  run("normal", 0);
+  // One slot computes the same bits as all of them.
+  struct Context { GemmDesc d; void* workspace; size_t bytes; Status status; } x{describe(a, b, again, Contract::FP32_FAITHFUL_INT8), nullptr, 0, Status::FAULT};
+  x.bytes = gemm_workspace(x.d);
+  x.workspace = aligned_alloc(64, (x.bytes + 63) / 64 * 64);
+  rt::run_inline(1, [](void* ctx, uint32_t, uint32_t, uint32_t) { auto& x = *static_cast<Context*>(ctx); x.status = gemm(x.d, x.workspace, x.bytes); }, &x);
+  free(x.workspace);
+  ASSERT_EQ(x.status, Status::OK);
+  for (int64_t i = 0; i < s.M; i++) ASSERT_EQ(memcmp(&c(i, 0), &again(i, 0), size_t(s.N) * 4), 0) << i;
+  // Outliers in one row, one column: found block by block. The panels gemm() looks at beforehand are the first and the last ones.
+  a(100, 700) = 5e3f;
+  b(900, 100) = -4e4f;
+  run("outliers", 2 * (10 + 10));
+  EXPECT_GT([&] { Report r; EXPECT_EQ(multiply(describe(a, b, c, Contract::FP32_FAITHFUL_INT8), &r), Status::OK); return r.fallback_blocks; }(), 0u);
+  a.fill([&] { return float(std::uniform_real_distribution<double>(0, 1)(random)); });
+  b.fill([&] { return float(std::uniform_real_distribution<double>(0, 1)(random)); });
+  run("positive", 0);
 }
 
 TEST(GemmFaithful, ExtremeMagnitudes) {
@@ -279,6 +378,72 @@ TEST(GemmRelaxed, AllFeaturesOfTheDescriptor) {
     }
     ASSERT_TRUE(c.intact());
   }
+}
+
+// ---- integers -----------------------------------------------------------------------------------------------------------------
+
+template <class T, Dtype kType> void check_integers(Random& random) {
+  const auto one_of = [&](auto... v) { const std::common_type_t<decltype(v)...> list[] = {v...}; return list[random() % sizeof...(v)]; };
+  for (int n = 0; n < 40; n++) {
+    const int64_t M = 1 + int64_t(random() % one_of(40u, 300u)), N = 1 + int64_t(random() % one_of(40u, 300u)), K = n == 0 ? 0 : 1 + int64_t(random() % one_of(40u, 1500u));
+    Matrix<T> a(M, K, one_of(Order::Rows, Order::Columns, Order::Strided), int64_t(random() % 5)), b(K, N, one_of(Order::Rows, Order::Columns, Order::RowsReversed), int64_t(random() % 5));
+    Matrix<uint32_t> c(M, N, one_of(Order::Rows, Order::Rows, Order::Columns, Order::Strided), int64_t(random() % 5)), old(M, N);
+    const bool extreme = n % 4 == 1;                                                 // all factors as large as they get
+    const T largest = n % 8 == 1 ? std::numeric_limits<T>::min() : std::numeric_limits<T>::max();
+    a.fill([&] { return extreme ? largest : T(random()); });
+    b.fill([&] { return extreme ? largest : T(random()); });
+    old.fill([&] { return uint32_t(random()); });
+    for (int64_t i = 0; i < M; i++) for (int64_t j = 0; j < N; j++) c(i, j) = old(i, j);
+    GemmDesc d;
+    d.M = M; d.N = N; d.K = K;
+    d.in = kType;
+    d.out = Dtype::S32;
+    d.A = a.source(); d.B = b.source(); d.C = c.target();
+    d.alpha = one_of(1.0, 1.0, -3.0);
+    d.beta = one_of(0.0, 1.0, 7.0);
+    ASSERT_EQ(multiply(d), Status::OK);
+    for (int64_t i = 0; i < M; i++) for (int64_t j = 0; j < N; j++) {
+      uint32_t sum = 0;
+      for (int64_t k = 0; k < K; k++) sum += uint32_t(a(i, k)) * uint32_t(b(k, j));
+      ASSERT_EQ(c(i, j), uint32_t(int64_t(d.alpha)) * sum + uint32_t(int64_t(d.beta)) * old(i, j)) << n << ": " << M << "x" << N << "x" << K << " at " << i << "," << j;
+    }
+    ASSERT_TRUE(c.intact());
+  }
+}
+TEST(GemmIntegers, SignedBytes) { Random random(20); check_integers<int8_t, Dtype::S8>(random); }
+TEST(GemmIntegers, UnsignedBytes) { Random random(21); check_integers<uint8_t, Dtype::U8>(random); }
+TEST(GemmIntegers, Words) { Random random(22); check_integers<int32_t, Dtype::S32>(random); }
+TEST(GemmIntegers, WordsByTheirOwnEntryPoint) {
+  Random random(23);
+  for (const Order order : {Order::Rows, Order::Columns}) {
+    const int64_t M = 70, N = 300, K = 400;
+    Matrix<uint32_t> a(M, K), b(K, N), c(M, N, order), old(M, N);
+    for (Matrix<uint32_t>* m : {&a, &b, &old}) m->fill([&] { return uint32_t(random()); });
+    for (int64_t i = 0; i < M; i++) for (int64_t j = 0; j < N; j++) c(i, j) = old(i, j);
+    const size_t bytes = gemm_u32_workspace(M, N, K);
+    std::unique_ptr<char, decltype(&free)> workspace(static_cast<char*>(aligned_alloc(64, (bytes + 63) / 64 * 64)), free);
+    ASSERT_EQ(gemm_u32(M, N, K, a.data(), a.rs, a.cs, b.data(), b.rs, b.cs, c.data(), c.rs, c.cs, true, workspace.get(), bytes), Status::OK);
+    for (int64_t i = 0; i < M; i++) for (int64_t j = 0; j < N; j++) {
+      uint32_t sum = old(i, j);
+      for (int64_t k = 0; k < K; k++) sum += a(i, k) * b(k, j);
+      ASSERT_EQ(c(i, j), sum) << i << "," << j;
+    }
+  }
+}
+TEST(GemmIntegers, RefusesWhatIsNotAnInteger) {
+  int8_t a[4] = {}, b[4] = {};
+  int32_t c[4];
+  GemmDesc d;
+  d.M = d.N = d.K = 2;
+  d.in = Dtype::S8;
+  d.out = Dtype::S32;
+  d.A = src(a, 2, 1); d.B = src(b, 2, 1); d.C = dst(c, 2, 1);
+  EXPECT_EQ(multiply(d), Status::OK);
+  d.alpha = 0.5;
+  EXPECT_EQ(multiply(d), Status::UNSUPPORTED);
+  d.alpha = 1;
+  d.out = Dtype::F32;
+  EXPECT_EQ(multiply(d), Status::UNSUPPORTED);
 }
 
 TEST(GemmRelaxed, SixteenBitOperands) {
