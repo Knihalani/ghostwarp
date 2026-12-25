@@ -131,6 +131,38 @@ struct Launch {
   }
 };
 
+bool same(const ConcreteFootprint& f, const ConcreteFootprint& g) {
+  if (f.known != g.known || f.order_free != g.order_free || f.reads != g.reads || f.writes != g.writes || f.accesses.size() != g.accesses.size()) return false;
+  for (size_t i = 0; i < f.accesses.size(); i++) {
+    const ConcreteAccess &a = f.accesses[i], &b = g.accesses[i];
+    if (a.base != b.base || !std::equal(a.tid_stride, a.tid_stride + 3, b.tid_stride) || !std::equal(a.block_stride, a.block_stride + 3, b.block_stride) || a.extra_lo != b.extra_lo ||
+        a.extra_hi != b.extra_hi || !(a.guard == b.guard) || a.hull != b.hull || a.slot != b.slot || a.global != b.global || a.mode != b.mode || a.op != b.op ||
+        a.commutes != b.commutes || a.affine != b.affine || a.gid_affine != b.gid_affine || a.exact != b.exact)
+      return false;
+  }
+  return true;
+}
+// Results of earlier launches are remembered: a plan that has seen others must say the same as a new one.
+bool remembers_correctly(const KernelSummary& s, const KernelInfo& info, const FootprintPlan& used, Dim3 bound, Dim3 grid, Dim3 block, std::vector<uint64_t> slots, uint64_t salt) {
+  const auto agree = [&](Dim3 now) {
+    const auto fresh = bind(s.footprint, s.cost, info, bound, block, 0);
+    const LaunchValues values{slots.data(), {}, now};
+    ConcreteFootprint f, g;
+    concretise(used, values, nowhere, &f);
+    concretise(*fresh, values, nowhere, &g);
+    Range w[2][16];
+    const int n = write_hulls(used, values, nowhere, w[0], 16), m = write_hulls(*fresh, values, nowhere, w[1], 16);
+    return same(f, g) && n == m && (n <= 0 || std::equal(w[0], w[0] + n, w[1]));
+  };
+  bool ok = agree(grid);
+  slots[salt % 3] += 4096;                         // another buffer
+  ok = ok && agree(grid);
+  slots[3 + salt % 4] ^= 1;                        // another number
+  ok = ok && agree(grid);
+  if (!bound.x) ok = ok && agree(Dim3(grid.x + 1, grid.y, 1));
+  return ok && agree(grid);
+}
+
 struct Tally { double bounded = 0; int kernels = 0, launches = 0, strayed = 0, known = 0, accesses = 0, affine = 0, exact = 0, free = 0, independent = 0, apart = 0, disjoint = 0; };
 
 void check_kernel(uint64_t seed, Tally* tally) {
@@ -196,6 +228,7 @@ void check_kernel(uint64_t seed, Tally* tally) {
         concretise(*plan, values, find, &f);
         Range writes[16];
         const int n = write_hulls(*plan, values, find, writes, 16);
+        if (!allocated) ASSERT_TRUE(remembers_correctly(s, info, *plan, bound, grid, block, slots, seed + uint64_t(round))) << describe();
         if (!f.known) continue;
         std::string wrong = missed(f, seen, l.record.block);
         int exact = 0;

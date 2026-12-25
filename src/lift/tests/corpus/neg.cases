@@ -1,0 +1,62 @@
+n_minplus 7,7,1,16,16,1 f10000 f10000 f10000 I100
+n_mm_sum 7,7,1,16,16,1 f10000 f10000 f10000 I100
+n_mm_abs 7,7,1,16,16,1 f10000 f10000 f10000 I100
+n_mm_diag 7,7,1,16,16,1 f10000 f10000 f10000 I100
+n_mm_tri 7,7,1,16,16,1 f10000 f10000 f10000 I100
+n_mm_horner 7,7,1,16,16,1 f10000 f10000 f10000 I100
+n_mm_altsign 7,7,1,16,16,1 f10000 f10000 f10000 I100
+n_mm_break 7,7,1,16,16,1 f10000 f10000 f10000 I100
+n_mm_skipzero 7,7,1,16,16,1 f10000 f10000 f10000 I100
+n_mm_racy 7,7,1,16,16,1 f10000 f10000 f10000 I100
+n_mm_modk 7,7,1,16,16,1 f10000 f10000 f10000 I100
+n_mm_volatile 7,7,1,16,16,1 f10000 f10000 f10000 I100
+n_mm_extrawrite 7,7,1,16,16,1 f10000 f10000 f10000 I100
+n_mm_trailing 7,7,1,16,16,1 f10000 f10000 f10000 I100
+n_mm_doubleacc 7,7,1,16,16,1 f10000 f10000 f10000 I100
+n_mm_gather 7,7,1,16,16,1 f10000 f10000 f10000 j100 I100
+n_mm_three 7,7,1,16,16,1 f10000 f10000 f10000 f100 I100
+n_mm_selfread 7,7,1,16,16,1 f10000 f10000 I100
+n_mm_noguard 7,7,1,16,16,1 f13000 f13000 f13000 I100
+n_mm_tiled_nobar 6,6,1,16,16,1 f9216 f9216 f9216 I96
+n_mm_tiled_overlap 6,6,1,16,16,1 f9216 f9216 f9216 I96
+n_imm_shift 7,7,1,16,16,1 i10000 i10000 i10000 I100
+n_imm_sat 7,7,1,16,16,1 i10000 i10000 i10000 I100
+n_scan_reset 4,1,1,256,1,1 f1000 f1000 I1000
+n_scan_usesi 4,1,1,256,1,1 f1000 f1000 I1000
+n_scan_step2 4,1,1,256,1,1 f1000 f1000 I1000
+n_suffix 4,1,1,256,1,1 f1000 f1000 I1000
+n_scan_inplace 4,1,1,256,1,1 f1000 I1000
+n_hist_nonatomic 4,1,1,256,1,1 b1000 i256 I1000
+n_hist_pos 4,1,1,256,1,1 b1000 i1024 I1000
+n_hist_two 4,1,1,256,1,1 b1000 i256 I1000
+n_hist_unbounded 4,1,1,256,1,1 j1000 i64 I1000
+n_hist_ret 4,1,1,256,1,1 b1000 i256 i1000 I1000
+n_dft_nohalf 1,1,1,256,1,1 f400 f400 I200
+n_dft_sign 1,1,1,256,1,1 f400 f400 I200
+n_dft_window 1,1,1,256,1,1 f400 f400 I200
+n_dft_modm 1,1,1,256,1,1 f400 f400 I200
+n_dct 1,1,1,256,1,1 f200 f200 I200
+n_box_clamp 7,7,1,16,16,1 f10000 f10000 I100 I100 I5
+n_box_median 7,7,1,16,16,1 f10000 f10000 I100 I100 I5
+n_box_disc 7,7,1,16,16,1 f10000 f10000 I100 I100 I5
+n_box_dilated 7,7,1,16,16,1 f10000 f10000 I100 I100 I5
+n_bilateral 7,7,1,16,16,1 f10000 f121 f10000 I100 I100 I5
+n_nbody_r2 4,1,1,256,1,1 f4000 f4000 I1000 F0.01
+n_nbody_aniso 4,1,1,256,1,1 f4000 f4000 I1000 F0.01
+n_transpose_cond 5,5,1,16,16,1 f3500 f3500 I50 I70
+n_transpose_scale 5,5,1,16,16,1 f3500 f3500 I50 I70
+n_transpose_inplace 5,5,1,16,16,1 f4900 I70
+n_sum_nonatomic 4,1,1,256,1,1 f1000 f1 I1000
+n_sum_i32_cond 4,1,1,256,1,1 i1000 i1 I1000
+n_mm_overflow 7,7,1,16,16,1 f1024 f10000 f10000 I100 I3000
+n_dft_outperm 1,1,1,256,1,1 f512 f512 I256
+n_dft_outperm 1,1,1,32,1,1 f64 f64 I32
+n_mm_outperm 4,4,1,16,16,1 f4096 f4096 f4096 I64
+n_mm_tiled_bytes 6,6,1,16,16,1 f9216 f9216 f9216 I96
+n_scan_outperm 1,1,1,256,1,1 f256 f256 I256
+n_mm_repeat 2,2,1,16,16,1 f1024 f1024 f1024 I32 I3
+n_mm_repeat 2,2,1,16,16,1 f1024 f1024 f1024 I32 I2
+n_gemv_repeat 1,1,1,64,1,1 f4096 f64 f64 I64 I3
+n_imm_repeat 2,2,1,16,16,1 i1024 i1024 i1024 I32 I3
+n_dft_repeat 1,1,1,64,1,1 f128 f128 I64 I3
+n_box_repeat 1,1,1,256,1,1 i256 i256 I256 I3

@@ -316,20 +316,15 @@ class Evaluation {
 // A root with its value in this launch. Without default values, so that arrays of them cost nothing.
 struct BoundRoot { uintptr_t address, lo, hi; };  // [lo, hi): the allocation, empty if unknown
 
-void bind_roots(const Program& p, const LaunchValues& v, FindAllocation find, BoundRoot* out) {
-  for (const Root& r : p.roots) {
-    Range a;
-    uintptr_t address;
-    if (r.global >= 0) {
-      a = v.globals[size_t(r.global)];
-      address = a.lo;
-    } else {
-      address = uintptr_t(v.slots[r.slot]);
-      a = find(address);
-      if (a.size() == 0 && address != 0) a = find(address - 1);  // an end pointer
-    }
-    *out++ = {address, a.lo, a.hi};
+BoundRoot bind_root(const Root& r, const LaunchValues& v, FindAllocation find) {
+  if (r.global >= 0) {
+    const Range& a = v.globals[size_t(r.global)];
+    return {a.lo, a.lo, a.hi};
   }
+  const uintptr_t address = uintptr_t(v.slots[r.slot]);
+  Range a = find(address);
+  if (a.size() == 0 && address != 0) a = find(address - 1);  // an end pointer
+  return {address, a.lo, a.hi};
 }
 
 // The bytes of an access. False: could be anything.
@@ -385,16 +380,63 @@ bool same_strides(const ConcreteAccess& a, const ConcreteAccess& b) {
 // Which positions in the block and which blocks a guard leaves: tighter than its box of global ids.
 struct Extents { int64_t lo[6], hi[6]; };
 
+// What the launches of a plan that agree in Program::keys and the grid have in common: everything but the addresses of the roots. Evaluated once and remembered,
+// because a program repeats its launches with the same sizes, on other buffers or the same ones.
+struct ShapeKey {
+  uint64_t plan = 0;                 // 0: empty
+  uint64_t slots[Program::kMaxKeys] = {};
+  Dim3 grid;
+
+  bool matches(const FootprintPlan& p, const Program& program, const LaunchValues& v) const {
+    if (plan != p.id) return false;
+    uint64_t differ = (grid.x ^ v.grid.x) | (grid.y ^ v.grid.y) | (grid.z ^ v.grid.z);
+    for (uint32_t i = 0; i < program.nkeys; i++) differ |= slots[i] ^ v.slots[program.keys[i]];
+    return differ == 0;
+  }
+  void set(const FootprintPlan& p, const Program& program, const LaunchValues& v) {
+    if (program.nkeys > Program::kMaxKeys) { plan = 0; return; }
+    plan = p.id;
+    grid = v.grid;
+    for (uint32_t i = 0; i < program.nkeys; i++) slots[i] = v.slots[program.keys[i]];
+  }
+};
+constexpr uint32_t kShapes = 16;     // remembered per thread; the plan's id says where
+
+struct Shape {
+  ShapeKey key;
+  std::vector<ConcreteAccess> accesses;  // base: relative to the root. hull: not set
+  std::vector<Bounds> offsets;       // per access
+  std::vector<uint16_t> guard_of;    // per access
+  std::vector<uint8_t> nobody;       // per access: its guard admits no thread
+  std::vector<uint8_t> apart;        // per access: threads that perform only this one do not touch each other's bytes
+  std::vector<Extents> extents;      // per guard
+};
+
+// Do the threads in `box` and `ids`, which touch bytes [lo, hi) around their position in a, touch different bytes?
+bool threads_apart(const ConcreteAccess& a, const Box3& box, const Extents& ids, int64_t lo, int64_t hi, const Dim3& block) {
+  if (!a.affine) return box.count() == 1;
+  Steps steps[6];
+  int m = 0;
+  for (int d = 0; d < 3; d++) {
+    if (a.block_stride[d] == a.tid_stride[d] * int64_t(block[d])) steps[m++] = {std::abs(a.tid_stride[d]), int64_t(box.hi[d]) - box.lo[d]};
+    else {
+      steps[m++] = {std::abs(a.tid_stride[d]), ids.hi[d] - ids.lo[d] + 1};
+      steps[m++] = {std::abs(a.block_stride[d]), ids.hi[3 + d] - ids.lo[3 + d] + 1};
+    }
+  }
+  return separated(steps, m, hi - lo);
+}
+
 // No thread touches bytes that another one writes, commuting atomics excepted.
-bool order_free(const std::vector<ConcreteAccess>& accesses, const Extents* extents, const uint16_t* guard_of, const Dim3& block) {
+bool order_free(const std::vector<ConcreteAccess>& accesses, const Shape& shape, const Dim3& block) {
   const size_t n = accesses.size();
   for (size_t w = 0; w < n; w++) {
     const ConcreteAccess& a = accesses[w];
     if (a.mode == Mode::Read || a.hull.size() == 0) continue;
     int64_t lo = a.extra_lo, hi = a.extra_hi;  // what one thread touches near its written bytes
     Box3 box = a.guard;
-    Extents ids = extents[guard_of[w]];
-    bool alone = commuting(a, a);
+    Extents ids = shape.extents[shape.guard_of[w]];
+    bool alone = true;
     for (size_t i = 0; i < n; i++) {
       const ConcreteAccess& b = accesses[i];
       if (i == w || !a.hull.overlaps(b.hull) || commuting(a, b)) continue;
@@ -406,29 +448,94 @@ bool order_free(const std::vector<ConcreteAccess>& accesses, const Extents* exte
         box.lo[d] = std::min(box.lo[d], b.guard.lo[d]);
         box.hi[d] = std::max(box.hi[d], b.guard.hi[d]);
       }
+      const Extents& other = shape.extents[shape.guard_of[i]];
       for (int d = 0; d < 6; d++) {
-        ids.lo[d] = std::min(ids.lo[d], extents[guard_of[i]].lo[d]);
-        ids.hi[d] = std::max(ids.hi[d], extents[guard_of[i]].hi[d]);
+        ids.lo[d] = std::min(ids.lo[d], other.lo[d]);
+        ids.hi[d] = std::max(ids.hi[d], other.hi[d]);
       }
       alone = false;
     }
-    if (alone) continue;
-    if (!a.affine) {
-      if (box.count() == 1) continue;
-      return false;
-    }
-    Steps steps[6];
-    int m = 0;
-    for (int d = 0; d < 3; d++) {
-      if (a.block_stride[d] == a.tid_stride[d] * int64_t(block[d])) steps[m++] = {std::abs(a.tid_stride[d]), int64_t(box.hi[d]) - box.lo[d]};
-      else {
-        steps[m++] = {std::abs(a.tid_stride[d]), ids.hi[d] - ids.lo[d] + 1};
-        steps[m++] = {std::abs(a.block_stride[d]), ids.hi[3 + d] - ids.lo[3 + d] + 1};
-      }
-    }
-    if (!separated(steps, m, hi - lo)) return false;
+    if (alone ? !shape.apart[w] : !threads_apart(a, box, ids, lo, hi, block)) return false;
   }
   return true;
+}
+
+void evaluate(const FootprintPlan& plan, const LaunchValues& v, Shape* out) {
+  const Program& p = plan.all;
+  Evaluation e(plan, p, v);
+  const size_t n = p.accesses.size();
+  out->accesses.assign(n, {});
+  out->offsets.assign(n, {0, 0, false});
+  out->guard_of.assign(n, 0);
+  out->nobody.assign(n, 0);
+  out->apart.assign(n, 0);
+  out->extents.resize(p.guards.size());
+  for (uint32_t g = 0; g < p.guards.size(); g++) {
+    e.enter(g);
+    const Threads& t = e.threads();
+    Box3 box;
+    if (!e.nobody())
+      for (int a = 0; a < 3; a++) {
+        box.lo[a] = uint32_t(t.lo[kIdGid + a]);
+        box.hi[a] = uint32_t(t.hi[kIdGid + a] + 1);
+      }
+    std::copy(t.lo + kIdTid, t.lo + kIds, out->extents[g].lo);
+    std::copy(t.hi + kIdTid, t.hi + kIds, out->extents[g].hi);
+    for (size_t i = 0; i < n; i++) {
+      const PlannedAccess& a = p.accesses[i];
+      if (a.guard != g) continue;
+      ConcreteAccess& c = out->accesses[i];
+      c.slot = p.roots[a.root].slot;
+      c.global = p.roots[a.root].global;
+      c.mode = a.mode;
+      c.op = a.op;
+      c.commutes = a.commutes;
+      c.guard = box;
+      out->guard_of[i] = uint16_t(g);
+      out->nobody[i] = e.nobody();
+      if (e.nobody()) continue;
+      const Bounds offsets = out->offsets[i] = e.offsets(a);
+      if (offsets.ok) {
+        const Bounds extra = e.variable_part(a);
+        int64_t s[kIds];
+        e.strides(a, s);
+        c.base = uintptr_t(e.constant(a));
+        c.extra_lo = extra.lo;
+        c.extra_hi = extra.hi + a.width;
+        c.affine = c.gid_affine = true;
+        for (int d = 0; d < 3; d++) {
+          const int64_t whole = s[kIdGid + d], width = plan.block[d];
+          c.tid_stride[d] = whole + s[kIdTid + d];
+          c.block_stride[d] = whole * width + s[kIdBlock + d];
+          if (width == 1) c.tid_stride[d] = c.block_stride[d];            // tid is 0: any stride will do, take the one that belongs to a global id
+          else if (e.grid(d) == 1) c.block_stride[d] = c.tid_stride[d] * width;
+          c.gid_affine &= c.block_stride[d] == c.tid_stride[d] * width;
+        }
+        c.exact = t.exact && e.gapless(a);
+      }
+      out->apart[i] = commuting(c, c) || threads_apart(c, box, out->extents[g], c.extra_lo, c.extra_hi, plan.block);
+    }
+  }
+}
+
+// The same for write_hulls(). No vectors: these are looked at on the shortest path of a launch.
+struct WriteShape {
+  static constexpr uint32_t kMost = 8;
+  struct Write { Bounds offsets; uint32_t width; uint16_t root; };
+  ShapeKey key;
+  uint32_t n = 0;
+  Write writes[kMost] = {};
+};
+// Appends one entry per write that some thread performs.
+template <class Out> void evaluate_writes(const FootprintPlan& plan, const LaunchValues& v, Out&& out) {
+  const Program& p = plan.writes;
+  Evaluation e(plan, p, v);
+  for (uint32_t g = 0; g < p.guards.size(); g++) {
+    e.enter(g);
+    if (e.nobody()) continue;
+    for (const PlannedAccess& a : p.accesses)
+      if (a.guard == g) out(WriteShape::Write{e.offsets(a), a.width, a.root});
+  }
 }
 
 }  // namespace
@@ -440,96 +547,66 @@ void concretise(const FootprintPlan& plan, const LaunchValues& v, FindAllocation
   out->known = out->order_free = false;
   if (!plan.known) return;
   const Program& p = plan.all;
-  Evaluation e(plan, p, v);
-  const uint32_t n = uint32_t(p.accesses.size());
+  thread_local Shape shapes[kShapes];
+  Shape& shape = shapes[plan.id % kShapes];
+  if (!shape.key.matches(plan, p, v)) {
+    shape.key.plan = 0;              // in case evaluate() throws
+    evaluate(plan, v, &shape);
+    shape.key.set(plan, p, v);
+  }
 
   BoundRoot root[kMaxRoots];
-  bind_roots(p, v, find, root);
-  Extents extents[kMaxGuards];
-  uint16_t guard_of[kMaxAccesses];
-  out->accesses.resize(n);
-  for (uint32_t g = 0; g < p.guards.size(); g++) {
-    e.enter(g);
-    const Threads& t = e.threads();
-    Box3 box;
-    if (!e.nobody())
-      for (int a = 0; a < 3; a++) {
-        box.lo[a] = uint32_t(t.lo[kIdGid + a]);
-        box.hi[a] = uint32_t(t.hi[kIdGid + a] + 1);
-      }
-    std::copy(t.lo + kIdTid, t.lo + kIds, extents[g].lo);
-    std::copy(t.hi + kIdTid, t.hi + kIds, extents[g].hi);
-    for (uint32_t i = 0; i < n; i++) {
-      const PlannedAccess& a = p.accesses[i];
-      if (a.guard != g) continue;
-      guard_of[i] = uint16_t(g);
-      ConcreteAccess& c = out->accesses[i];
-      c = {};
-      c.slot = p.roots[a.root].slot;
-      c.global = p.roots[a.root].global;
-      c.mode = a.mode;
-      c.op = a.op;
-      c.commutes = a.commutes;
-      c.base = root[a.root].address;
-      c.guard = box;
-      if (e.nobody()) continue;  // the hull stays empty
-      const Bounds offsets = e.offsets(a);
-      if (!hull_of(root[a.root], offsets, a.width, &c.hull)) { out->accesses.clear(); return; }
-      if (!offsets.ok) continue;
-      const Bounds extra = e.variable_part(a);
-      int64_t s[kIds];
-      e.strides(a, s);
-      c.base += uintptr_t(e.constant(a));
-      c.extra_lo = extra.lo;
-      c.extra_hi = extra.hi + a.width;
-      c.affine = c.gid_affine = true;
-      for (int d = 0; d < 3; d++) {
-        const int64_t whole = s[kIdGid + d], width = plan.block[d];
-        c.tid_stride[d] = whole + s[kIdTid + d];
-        c.block_stride[d] = whole * width + s[kIdBlock + d];
-        if (width == 1) c.tid_stride[d] = c.block_stride[d];            // tid is 0: any stride will do, take the one that belongs to a global id
-        else if (e.grid(d) == 1) c.block_stride[d] = c.tid_stride[d] * width;
-        c.gid_affine &= c.block_stride[d] == c.tid_stride[d] * width;
-      }
-      c.exact = t.exact && e.gapless(a);
-    }
-  }
-
-  const bool runs = v.grid.count() != 0;
+  for (size_t i = 0; i < p.roots.size(); i++) root[i] = bind_root(p.roots[i], v, find);
+  const size_t n = p.accesses.size();
+  out->accesses = shape.accesses;
   out->reads.reserve(n + plan.const_reads.size());
   out->writes.reserve(n);
-  for (const ConcreteAccess& a : out->accesses) {
-    if (a.hull.size() == 0) continue;
-    if (a.mode != Mode::Write) out->reads.push_back(a.hull);  // an atomic operation reads as well
-    if (a.mode != Mode::Read) out->writes.push_back(a.hull);
+  for (size_t i = 0; i < n; i++) {
+    ConcreteAccess& c = out->accesses[i];
+    const PlannedAccess& a = p.accesses[i];
+    c.base += root[a.root].address;
+    if (shape.nobody[i]) continue;   // the hull stays empty
+    if (!hull_of(root[a.root], shape.offsets[i], a.width, &c.hull)) { out->accesses.clear(); out->reads.clear(); out->writes.clear(); return; }
+    if (c.hull.size() == 0) continue;
+    if (c.mode != Mode::Write) out->reads.push_back(c.hull);  // an atomic operation reads as well
+    if (c.mode != Mode::Read) out->writes.push_back(c.hull);
   }
-  if (runs)
+  if (!plan.const_reads.empty() && v.grid.count() != 0)
     for (const ConstRead& r : plan.const_reads) out->reads.push_back({v.globals[r.global].lo + r.lo, v.globals[r.global].lo + r.hi});
   out->reads.resize(merge(out->reads.data(), uint32_t(out->reads.size())));
   out->writes.resize(merge(out->writes.data(), uint32_t(out->writes.size())));
   out->known = true;
-  out->order_free = !plan.never_free && order_free(out->accesses, extents, guard_of, plan.block);
+  out->order_free = !plan.never_free && order_free(out->accesses, shape, plan.block);
 }
 
 int write_hulls(const FootprintPlan& plan, const LaunchValues& v, FindAllocation find, Range* out, uint32_t capacity) {
   if (!plan.known) return -1;
   const Program& p = plan.writes;
   if (p.accesses.empty()) return 0;
-  Evaluation e(plan, p, v);
+  uint32_t n = 0;
+  if (p.accesses.size() <= WriteShape::kMost) {
+    static constinit thread_local WriteShape shapes[kShapes];
+    WriteShape& shape = shapes[plan.id % kShapes];
+    if (!shape.key.matches(plan, p, v)) {
+      shape.n = 0;
+      evaluate_writes(plan, v, [&](const WriteShape::Write& w) { shape.writes[shape.n++] = w; });
+      shape.key.set(plan, p, v);
+    }
+    Range hull[WriteShape::kMost];
+    for (; n < shape.n; n++) {
+      const WriteShape::Write& w = shape.writes[n];
+      if (!hull_of(bind_root(p.roots[w.root], v, find), w.offsets, w.width, &hull[n])) return -1;
+    }
+    n = merge(hull, n);
+    if (n > capacity) return -1;
+    std::copy(hull, hull + n, out);
+    return int(n);
+  }
   alignas(Range) char memory[kMaxAccesses * sizeof(Range)];  // not worth clearing
   Range* const hull = reinterpret_cast<Range*>(memory);
-  uint32_t n = 0;
-  BoundRoot root[kMaxRoots];
-  bind_roots(p, v, find, root);
-  for (uint32_t g = 0; g < p.guards.size(); g++) {
-    e.enter(g);
-    if (e.nobody()) continue;
-    for (const PlannedAccess& a : p.accesses) {
-      if (a.guard != g) continue;
-      if (!hull_of(root[a.root], e.offsets(a), a.width, &hull[n])) return -1;
-      n++;
-    }
-  }
+  bool known = true;
+  evaluate_writes(plan, v, [&](const WriteShape::Write& w) { known = known && hull_of(bind_root(p.roots[w.root], v, find), w.offsets, w.width, &hull[n++]); });
+  if (!known) return -1;
   n = merge(hull, n);
   if (n > capacity) return -1;
   std::copy(hull, hull + n, out);

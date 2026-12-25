@@ -86,6 +86,11 @@ struct Program {
   std::vector<Guard> guards;
   std::vector<PlannedAccess> accesses;
   std::vector<Root> roots;
+
+  // The slots that `values` depend on: launches that agree in them, and in the grid, differ in the addresses of the roots only.
+  static constexpr uint32_t kMaxKeys = 8;
+  uint32_t nkeys = 0;                // kMaxKeys + 1: too many to compare
+  uint16_t keys[kMaxKeys] = {};
 };
 // Limits that keep the state of an evaluation on the stack.
 inline constexpr size_t kMaxValues = 1024, kMaxVariables = 512, kMaxGuards = 128, kMaxRoots = 128, kMaxAccesses = 512;
@@ -96,6 +101,7 @@ inline constexpr size_t kMaxCostStack = 32;
 struct ConstRead { uint32_t global; uint32_t lo, hi; };        // bytes of Const slots, relative to the variable
 
 struct FootprintPlan {
+  uint64_t id = 0;                   // never reused, so that results can be remembered for a plan that may be gone. 0 is no plan
   bool known = false;
   bool never_free = false;           // may_spin kernels, host-visible effects
   Dim3 grid, block;                  // components of grid that are 0 are read from the launch

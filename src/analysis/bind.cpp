@@ -1,5 +1,6 @@
 // bind(): from expression trees to the flat tables of plan.h.
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <map>
 #include <memory>
@@ -73,6 +74,14 @@ class Compiler {
     p_.accesses = std::move(planned);
     for (const Linear& l : p_.linears)
       for (uint32_t i = l.first; i < l.first + l.ids; i++) p_.uses_split_ids |= p_.coefs[i].of >= kIdTid;
+    for (const ValueOp& o : p_.ops) {
+      if (o.code != ValueOp::SlotZext && o.code != ValueOp::SlotSext) continue;
+      const uint16_t slot = uint16_t(o.imm);
+      const uint16_t* const end = p_.keys + std::min(p_.nkeys, Program::kMaxKeys);
+      if (std::find(static_cast<const uint16_t*>(p_.keys), end, slot) != end) continue;
+      if (p_.nkeys < Program::kMaxKeys) p_.keys[p_.nkeys] = slot;
+      p_.nkeys = std::min(p_.nkeys + 1, Program::kMaxKeys + 1);
+    }
     p_.valid = p_.values.size() <= kMaxValues && p_.variables.size() <= kMaxVariables && p_.guards.size() <= kMaxGuards && p_.roots.size() <= kMaxRoots &&
                p_.accesses.size() <= kMaxAccesses && p_.linears.size() < 0xffff;
     return std::move(p_);
@@ -676,7 +685,9 @@ static bool fits(const Footprint& f, const KernelInfo& k) {
 }
 
 std::shared_ptr<const FootprintPlan> bind(const Footprint& f, const Expr& cost, const KernelInfo& k, Dim3 grid, Dim3 block, uint32_t dynamic_shared) {
+  static std::atomic<uint64_t> next_id{1};
   auto p = std::make_shared<FootprintPlan>();
+  p->id = next_id.fetch_add(1, std::memory_order_relaxed);
   p->grid = grid;
   p->block = block;
   p->never_free = k.may_spin || k.host_visible_effects;
