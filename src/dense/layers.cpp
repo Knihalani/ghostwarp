@@ -1,22 +1,7 @@
-// Stub. Prototypes: scratchpad dense/{gemm_v4.h,exact.h,guard.h,linear.h}, moonshot-fp32-over-peak/fx/{fx.h,fx.cpp}, moonshot-amx-abuse/amxa.
+// layers.cpp - interim.
 #include "ghostwarp/dense.h"
 
 namespace gw::dense {
-gwResult to_result(Status s) {
-  switch (s) {
-    case Status::OK: return GW_OK;
-    case Status::BAD_ARG: case Status::WORKSPACE_TOO_SMALL: return GW_ERROR_INVALID_VALUE;
-    case Status::UNSUPPORTED: return GW_ERROR_NOT_SUPPORTED;
-    case Status::FAULT: return GW_ERROR_ILLEGAL_ADDRESS;
-    case Status::NOT_IMPLEMENTED: return GW_ERROR_NOT_IMPLEMENTED;
-  }
-  return GW_ERROR_UNKNOWN;
-}
-size_t packed_bytes(bool, int64_t, int64_t, Dtype, Contract) { return 0; }
-Status pack(PackedMatrix*, void*, size_t, bool, int64_t, int64_t, const SrcSum&, Dtype, Contract) { return Status::NOT_IMPLEMENTED; }
-size_t gemm_workspace(const GemmDesc&) { return 0; }
-Status gemm(const GemmDesc&, void*, size_t, Report*) { return Status::NOT_IMPLEMENTED; }
-double gemm_estimate_ns(const GemmDesc&) { return 0; }
 Status gemm_batch(const BatchDesc&) { return Status::NOT_IMPLEMENTED; }
 Status gemm_u32(int64_t, int64_t, int64_t, const uint32_t*, int64_t, int64_t, const uint32_t*, int64_t, int64_t, uint32_t*, int64_t, int64_t, bool, void*, size_t) { return Status::NOT_IMPLEMENTED; }
 size_t gemm_u32_workspace(int64_t, int64_t, int64_t) { return 0; }
