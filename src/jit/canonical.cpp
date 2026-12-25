@@ -87,6 +87,13 @@ Expected<Function*> canonicalise(Module& m, KernelInfo* info) {
   if (kernel->arg_size() != 2) return refuse(*info, "not in the form after lowering (two pointer arguments)");
   std::string why;
   Passes passes;
+  // Values and blocks that appear from here on get no names: a counter in a name would make every round look different from the last one.
+  struct NoNames {
+    LLVMContext& ctx;
+    const bool before = ctx.shouldDiscardValueNames();
+    explicit NoNames(LLVMContext& c) : ctx(c) { ctx.setDiscardValueNames(true); }
+    ~NoNames() { ctx.setDiscardValueNames(before); }
+  } no_names(m.getContext());
 
   // Address zero is a fault to report, not undefined behaviour that LLVM may exploit.
   for_each_body(m, [&](Function& f) {
@@ -124,7 +131,9 @@ Expected<Function*> canonicalise(Module& m, KernelInfo* info) {
     // Always the last word: InstCombine moves values with a single use into the block of that use.
     if (canon::hoist_slots(*kernel, &why) != GW_OK) return refuse(*info, why);
     fp.release(m);
+    canon::lower_exits(*kernel);  // the default of a switch that covers everything has become `unreachable`
     for_each_body(m, [&](Function& f) {
+      canon::drop_inbounds(f);
       canon::unify_returns(f);
       canon::lower_small_switches(f);
     });

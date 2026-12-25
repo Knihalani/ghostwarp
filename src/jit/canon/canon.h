@@ -33,8 +33,9 @@ void unify_returns(llvm::Function& f);
 void lower_small_switches(llvm::Function& f);
 // The attributes that kernel_ir.h promises, on every declaration, whatever the producer wrote.
 void normalise_attributes(llvm::Module& m);
-// No fact that PTX does not state: inbounds, poison-generating flags of unknown origin, TBAA.
+// No fact that PTX does not state: inbounds, TBAA, alias scopes.
 void drop_foreign_assumptions(llvm::Function& f);
+void drop_inbounds(llvm::Function& f);  // SROA likes to add it
 
 // --- held_fp.cpp: floating-point arithmetic, hidden from LLVM's simplifier while it cleans up the integer part
 // LLVM rewrites x * 1 to x, which is wrong where the multiplication flushes denormals, and turns fp code into other fp code. The canonical form promises neither

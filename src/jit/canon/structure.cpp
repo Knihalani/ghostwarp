@@ -232,9 +232,13 @@ void normalise_attributes(Module& m) {
   }
 }
 
+void drop_inbounds(Function& f) {
+  for (Instruction& i : instructions(f)) if (auto* g = dyn_cast<GetElementPtrInst>(&i)) g->setIsInBounds(false);
+}
+
 void drop_foreign_assumptions(Function& f) {
+  drop_inbounds(f);
   for (Instruction& i : instructions(f)) {
-    if (auto* g = dyn_cast<GetElementPtrInst>(&i)) g->setIsInBounds(false);
     i.setMetadata(LLVMContext::MD_tbaa, nullptr);
     i.setMetadata(LLVMContext::MD_tbaa_struct, nullptr);
     i.setMetadata(LLVMContext::MD_alias_scope, nullptr);
