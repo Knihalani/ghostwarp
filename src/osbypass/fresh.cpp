@@ -1,7 +1,10 @@
 #include "osbypass/fresh.h"
 
 #include <fcntl.h>
+#include <linux/magic.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <sys/statfs.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -28,8 +31,12 @@ int pagemap() {
   return __atomic_load_n(&fd, __ATOMIC_RELAXED);
 }
 
-// One entry of 8 bytes per page: bit 63 present, bit 62 swapped. Works on every kernel, at 1/512 of the size of the memory.
+// One entry of 8 bytes per page: bit 63 present, bit 62 swapped. Works on every kernel, at 1/512 of the size of the memory. Some programs close all descriptors they
+// do not know and then use the numbers for files of their own, so this looks at what it is reading. (The ioctl fails on other files.)
 bool absent_by_reading(int fd, uintptr_t lo, uintptr_t hi) {
+  struct statfs fs;
+  struct stat st, want;
+  if (fstatfs(fd, &fs) != 0 || fs.f_type != PROC_SUPER_MAGIC || fstat(fd, &st) != 0 || stat("/proc/self/pagemap", &want) != 0 || st.st_ino != want.st_ino) return false;
   uint64_t e[512];
   while (lo < hi) {
     const size_t n = std::min<size_t>((hi - lo) / kPage, 512);

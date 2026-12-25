@@ -16,8 +16,10 @@ namespace gw::os {
 void prefault_request(void* p, size_t bytes) noexcept;
 // Forget announced memory that is about to be freed. A step that is running may still finish.
 void prefault_cancel(void* p, size_t bytes) noexcept;
-// wake() is called after every request, on the thread that made it, inside malloc: for whoever puts idle threads to sleep. Null: no calls.
+// Whoever has idle threads says so here; until then, and after null, requests are ignored. wake() is called after every request on the thread that made it,
+// possibly inside malloc: idle threads may be asleep.
 void prefault_set_wake(void (*wake)()) noexcept;
+bool prefault_pending() noexcept;                       // one load
 // Announces fresh blocks of the program's own malloc too, if libgwhost.so is part of the program. False if it is not.
 bool prefault_host_heap() noexcept;
 // Populates one page of 2 MB, about 0.3 ms. False: nothing to do (one load). Any thread; holds no lock meanwhile.

@@ -70,7 +70,8 @@ size_t spare_memory() noexcept {
 }
 
 void prefault_request(void* p, size_t bytes) noexcept {
-  if (g_dead.load(std::memory_order_relaxed)) return;
+  const auto wake = g_wake.load(std::memory_order_acquire);
+  if (!wake || g_dead.load(std::memory_order_relaxed)) return;
   const int e = errno;
   uintptr_t lo = (uintptr_t(p) + kHuge - 1) & ~(kHuge - 1), hi = (uintptr_t(p) + bytes) & ~(kHuge - 1);
   if (hi > lo) hi = lo + (std::min<size_t>(hi - lo, spare_memory() / 4) & ~(kHuge - 1));
@@ -84,7 +85,7 @@ void prefault_request(void* p, size_t bytes) noexcept {
     g_open.fetch_add(1, std::memory_order_release);
   }
   g_queue.unlock();
-  if (const auto wake = g_wake.load(std::memory_order_acquire)) wake();
+  wake();
 }
 void prefault_set_wake(void (*wake)()) noexcept { g_wake.store(wake, std::memory_order_release); }
 
@@ -107,8 +108,10 @@ void prefault_cancel(void* p, size_t bytes) noexcept {
   g_queue.unlock();
 }
 
+bool prefault_pending() noexcept { return g_open.load(std::memory_order_acquire) != 0; }
+
 bool prefault_step() noexcept {
-  if (g_open.load(std::memory_order_acquire) == 0) return false;
+  if (!prefault_pending()) return false;
   uintptr_t page = 0;
   g_queue.lock();
   for (int k = 0; k < kSlots; k++) {

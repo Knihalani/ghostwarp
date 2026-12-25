@@ -1,12 +1,13 @@
 // libgwhost.so: malloc for programs that move large arrays. Blocks of at least 4 MB come from bigheap.h, everything else from glibc. Link it into a program (gwcc
 // does), or start any program with LD_PRELOAD=libgwhost.so. Large static arrays of the program get 2 MB pages too.
 //
-// memcpy and memset stay with glibc. Sending calls of 8 MB and more through copy.h, by three instructions of assembly in front of glibc's, gained 15% for 8 to 64 MB
-// and nothing for a program that then reads the copy, while every small memcpy took 0.7 ns longer [2.0 to 2.7 ns for 100 bytes].
+// memcpy and memset stay with glibc. Streaming copies for calls of 8 MB and more, chosen by three instructions of assembly in front of glibc's, gained 15% for 8 to
+// 64 MB and nothing for a program that then reads the copy, while every small memcpy took 0.7 ns longer [2.0 to 2.7 ns for 100 bytes].
 #include <dlfcn.h>
 #include <errno.h>
 #include <link.h>
 #include <malloc.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -27,6 +28,16 @@ __attribute__((constructor)) void huge_static_arrays() {
     }
     return 1;                        // only the first object, which is the program
   }, nullptr);
+}
+
+// Blocks below 4 MB: glibc returns the end of its heap to the kernel as soon as two of the largest blocks seen so far are free there, and takes it back, zeroed page
+// by page, a moment later. Keeping up to 256 MB made a loop over three vectors of 1 MB 1.6 times faster, and of 3 MB 1.4 times.
+__attribute__((constructor)) void keep_glibc_warm() {
+  const char* tunables = getenv("GLIBC_TUNABLES");
+  if (getenv("MALLOC_TRIM_THRESHOLD_") || getenv("MALLOC_MMAP_THRESHOLD_") || (tunables && strstr(tunables, "glibc.malloc."))) return;   // somebody knows better
+  const size_t ram = size_t(sysconf(_SC_PHYS_PAGES)) * size_t(sysconf(_SC_PAGESIZE));
+  mallopt(M_MMAP_THRESHOLD, int(kBigBlock));
+  mallopt(M_TRIM_THRESHOLD, int(ram / 32 < 256u << 20 ? ram / 32 : 256u << 20));
 }
 }  // namespace
 

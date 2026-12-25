@@ -1,6 +1,6 @@
 // bench_osbypass <section> ... : what the incumbent costs and what the replacement costs, side by side. Run it alone on the machine (tools/cpu-lock exclusive).
 //   heap [MB]     a host array is allocated, written, read and freed, three times over: glibc against bigheap
-//   copy [threads], fill [threads]    glibc against the routes, by size
+//   fill [threads]    glibc against cached and streaming stores, by size
 //   dirty [MB]    cost of write tracking
 //   fresh [MB]    memset of memory that nobody has written yet; faults taken by idle threads
 //   load FILE     read() against load_file and map_file, cached and not cached
@@ -21,7 +21,7 @@
 #include <vector>
 
 #include "osbypass/bigheap.h"
-#include "osbypass/copy.h"
+#include "osbypass/fill.h"
 #include "osbypass/dirty.h"
 #include "osbypass/fileload.h"
 #include "osbypass/fresh.h"
@@ -106,54 +106,37 @@ void heap(size_t mb) {
   }
 }
 
-void routes(bool filling, unsigned threads) {
+void fills(unsigned threads) {
   Crew crew(threads);
   const size_t max = 256 * MB;
-  char* m = static_cast<char*>(big_alloc_at(2 * max + 8 * MB, 0));
-  std::memset(m, 1, 2 * max + 8 * MB);
-  char *d = m, *s = m + max + 2 * MB + 4096 + 1536;
-  struct Way { const char* name; std::function<void(char*, char*, size_t)> f; };
-  std::vector<Way> ways;
-  if (filling) {
-    ways = {{"glibc memset", [](char* d, char*, size_t n) { std::memset(d, 0, n); }},
-            {"cached", [](char* d, char*, size_t n) { fill(Route::Cached, d, 0, n); }},
-            {"stream", [](char* d, char*, size_t n) { fill(Route::Stream, d, 0, n); }},
-            {"chosen", [=](char* d, char*, size_t n) { fill(fill_route(n * threads, threads), d, 0, n); }}};
-  } else {
-    ways = {{"glibc memcpy", [](char* d, char* s, size_t n) { std::memcpy(d, s, n); }},
-            {"cached", [](char* d, char* s, size_t n) { copy(Route::Cached, d, s, n); }},
-            {"stream", [](char* d, char* s, size_t n) { copy(Route::Stream, d, s, n); }},
-            {"far", [](char* d, char* s, size_t n) { copy(Route::Far, d, s, n); }},
-            {"chosen", [=](char* d, char* s, size_t n) { copy(copy_route(n * threads, threads), d, s, n); }}};
-  }
-  std::printf("%s, %u thread(s), GB/s, best of 5\n%-14s", filling ? "fill" : "copy", threads, "KB");
+  char* d = static_cast<char*>(big_alloc_at(max, 0));
+  std::memset(d, 1, max);
+  struct Way { const char* name; std::function<void(char*, size_t)> f; };
+  const Way ways[] = {{"glibc memset", [](char* d, size_t n) { std::memset(d, 0, n); }},
+                      {"cached", [](char* d, size_t n) { fill(d, 0, n, false); }},
+                      {"stream", [](char* d, size_t n) { fill(d, 0, n, true); }},
+                      {"chosen", [=](char* d, size_t n) { fill(d, 0, n, fill_streams(n * threads, threads)); }}};
+  std::printf("fill, %u thread(s), GB/s, best of 5; the old contents are where the same fill has left them\n%-14s", threads, "KB");
   std::vector<size_t> sizes;
   for (size_t n = 4096; n <= max; n *= 4) sizes.push_back(n);
   for (const size_t n : sizes) std::printf("%9zu", n >> 10);
   std::puts("");
-  std::vector<std::vector<double>> best(ways.size(), std::vector<double>(sizes.size(), 1e30));
-  for (int round = 0; round < 5; round++) {
-    for (size_t k = 0; k < sizes.size(); k++) {
-      const size_t n = sizes[k], reps = std::max<size_t>(1, 16 * MB / n);
-      for (size_t w = 0; w < ways.size(); w++) {
-        auto once = [&] {
-          crew.run([&](unsigned i) {
-            const size_t a = n * i / threads & ~size_t(63), b = i + 1 == threads ? n : n * (i + 1) / threads & ~size_t(63);
-            ways[w].f(d + a, s + a, b - a);
-          });
-        };
-        once();                      // each way finds the caches as it leaves them itself
-        const double t = timed([&] { for (size_t r = 0; r < reps; r++) once(); });
-        best[w][k] = std::min(best[w][k], t / double(reps));
-      }
+  for (const Way& w : ways) {
+    std::printf("%-14s", w.name);
+    for (const size_t n : sizes) {
+      auto once = [&] {
+        crew.run([&](unsigned i) {
+          const size_t a = n * i / threads & ~size_t(63), b = i + 1 == threads ? n : n * (i + 1) / threads & ~size_t(63);
+          w.f(d + a, b - a);
+        });
+      };
+      once(), once();
+      const size_t reps = std::max<size_t>(1, 16 * MB / n);
+      std::printf("%9.1f", double(n * reps) / best_of(5, [&] { for (size_t r = 0; r < reps; r++) once(); }) / 1e3);
     }
-  }
-  for (size_t w = 0; w < ways.size(); w++) {
-    std::printf("%-14s", ways[w].name);
-    for (size_t k = 0; k < sizes.size(); k++) std::printf("%9.1f", double(sizes[k]) / best[w][k] / 1e3);
     std::puts("");
   }
-  big_free(m);
+  big_free(d);
 }
 
 void dirty(size_t mb) {
@@ -246,12 +229,13 @@ void fresh(size_t mb) {
         crew.run([&](unsigned) { for (size_t o; (o = next.fetch_add(chunk)) < n;) f(p + o); });
       };
       if (way == 2) {
+        prefault_set_wake([] {});
         prefault_request(p, n);
         const double until = now_us() + 30000;
         crew.run([&](unsigned i) { if (i) while (prefault_step()) {} else while (now_us() < until) {} });
       }
-      const double t0 = timed([&] { over([&](char* q) { if (way == 0 || !reads_as_zero(q, chunk)) fill(Route::Stream, q, 0, chunk); }); });
-      const double t1 = timed([&] { over([&](char* q) { fill(Route::Stream, q, 0x3F800000, chunk); }); });
+      const double t0 = timed([&] { over([&](char* q) { if (way == 0 || !reads_as_zero(q, chunk)) fill(q, 0, chunk, true); }); });
+      const double t1 = timed([&] { over([&](char* q) { fill(q, 0x3F800000, chunk, true); }); });
       a = std::min(a, t0), b = std::min(b, t1), c = std::min(c, t0 + t1);
       munmap(m, n + 2 * MB);
     }
@@ -270,9 +254,9 @@ int main(int argc, char** argv) {
   const std::string what = argc > 1 ? argv[1] : "";
   const char* arg = argc > 2 ? argv[2] : nullptr;
   if (what == "heap") heap(arg ? size_t(std::atoi(arg)) : 256);
-  else if (what == "copy" || what == "fill") routes(what == "fill", arg ? unsigned(std::atoi(arg)) : 1);
+  else if (what == "fill") fills(arg ? unsigned(std::atoi(arg)) : 1);
   else if (what == "dirty") dirty(arg ? size_t(std::atoi(arg)) : 256);
   else if (what == "fresh") fresh(arg ? size_t(std::atoi(arg)) : 512);
   else if (what == "load" && arg) load(arg);
-  else return std::puts("usage: bench_osbypass heap [MB] | copy [threads] | fill [threads] | fresh [MB] | dirty [MB] | load FILE"), 1;
+  else return std::puts("usage: bench_osbypass heap [MB] | fill [threads] | fresh [MB] | dirty [MB] | load FILE"), 1;
 }

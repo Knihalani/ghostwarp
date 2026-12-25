@@ -93,7 +93,12 @@ TEST_F(Dirty, RacingWritesAreNeverLost) {
   auto update = [&] {
     std::vector<Span> got;
     EXPECT_TRUE(t->collect(&got));
-    for (const Span& r : got) std::memcpy(mirror.data() + (r.lo - uintptr_t(m.p)), reinterpret_cast<void*>(r.lo), r.hi - r.lo);
+    for (const Span& r : got) {
+      for (uintptr_t p = r.lo; p < r.hi; p += 4) {
+        const uint32_t v = reinterpret_cast<std::atomic<uint32_t>*>(p)->load(std::memory_order_relaxed);
+        std::memcpy(mirror.data() + (p - uintptr_t(m.p)), &v, 4);
+      }
+    }
   };
   for (int i = 0; i < 2000; i++) update();
   stop = true;

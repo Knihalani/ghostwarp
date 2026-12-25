@@ -10,7 +10,7 @@
 #include <cerrno>
 #include <cstring>
 
-#include "osbypass/copy.h"
+#include "osbypass/fill.h"
 
 namespace gw::os {
 namespace detail { constinit Window g_big_window{uintptr_t(1) << 63, 0}; }  // no address minus 2^63 is small
@@ -178,7 +178,7 @@ void* Heap::allocate(size_t bytes, size_t offset, size_t room, bool zero) {
     stats_.warm_allocs += !cold;
   }
   if (cold) if (const BigHook hook = g_hook.load(std::memory_order_acquire)) hook(base, whole, true);
-  if (zero && warm) fill(fill_route(bytes, 1), base + offset, 0, bytes);
+  if (zero && warm) fill(base + offset, 0, bytes, fill_streams(bytes, 1));
   return base + offset;
 }
 
@@ -262,7 +262,7 @@ void* Heap::resize(void* p, size_t bytes) {
   // Move page tables. MREMAP_DONTUNMAP leaves the old range mapped and empty: a hole could be taken by an mmap() of another thread.
   const size_t move = size_t(count < want ? count : want) * kGranule;
   const bool moved = mremap(address(first), move, move, MREMAP_MAYMOVE | MREMAP_FIXED | MREMAP_DONTUNMAP, q - offset) != MAP_FAILED;
-  if (!moved) copy(copy_route(have, 1), q, p, have < bytes ? have : bytes);    // the range consists of several mappings, or an old kernel
+  if (!moved) std::memcpy(q, p, have < bytes ? have : bytes);    // the range consists of several mappings, or an old kernel
   release(p, moved && move == size_t(count) * kGranule);
   return q;
 }

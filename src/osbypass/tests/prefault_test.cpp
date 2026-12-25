@@ -23,7 +23,13 @@ TEST(Prefault, PopulatesWholePagesWithoutChangingThem) {
   madvise(p, 32 * MB, MADV_HUGEPAGE);
   p[5 * MB] = 42;
   const uint64_t before = prefault_pages();
+  prefault_request(p, 32 * MB);
+  EXPECT_FALSE(prefault_pending()) << "nobody has said that there are idle threads";
+  static std::atomic<int> woken{0};
+  prefault_set_wake([] { woken++; });
   prefault_request(p + 1, 32 * MB);                    // only the 15 pages that lie inside
+  EXPECT_EQ(woken, 1);
+  EXPECT_TRUE(prefault_pending());
   std::atomic<int> steps{0};
   std::vector<std::thread> t;
   for (int k = 0; k < 3; k++) t.emplace_back([&] { while (prefault_step()) steps++; });
@@ -36,9 +42,11 @@ TEST(Prefault, PopulatesWholePagesWithoutChangingThem) {
   EXPECT_EQ(p[5 * MB], 42);
   EXPECT_EQ(p[31 * MB], 0);
   munmap(m, 34 * MB);
+  prefault_set_wake(nullptr);
 }
 
 TEST(Prefault, SurvivesMemoryThatIsGone) {
+  prefault_set_wake([] {});
   char* m = static_cast<char*>(mmap(nullptr, 32 * MB, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
   prefault_request(m, 32 * MB);
   munmap(m, 32 * MB);
@@ -50,6 +58,7 @@ TEST(Prefault, SurvivesMemoryThatIsGone) {
   for (int i = 0; i < 100; i++) prefault_request(m, 32 * MB);  // more than there are slots
   while (prefault_step()) {}
   munmap(m, 32 * MB);
+  prefault_set_wake(nullptr);
 }
 
 TEST(Fresh, KnowsUntouchedMemory) {
