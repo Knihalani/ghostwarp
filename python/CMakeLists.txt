@@ -1,13 +1,13 @@
 # Module python. The package is importable from the build tree: PYTHONPATH=<build>/python.
 set(Python3_FIND_STRATEGY LOCATION) # the first python3 in PATH
-find_package(Python3 3.10 COMPONENTS Interpreter Development.Module)
+find_package(Python3 3.11 COMPONENTS Interpreter Development.Module)
 if(NOT Python3_FOUND)
   message(STATUS "Python development files not found: skipping the Python package")
   return()
 endif()
 set(pkg ${CMAKE_BINARY_DIR}/python/ghostwarp)
 file(MAKE_DIRECTORY ${pkg})
-set(GW_PY_FILES __init__.py)
+set(GW_PY_FILES __init__.py _ast2ptx.py arrays.py kernels.py types.py)
 foreach(f ${GW_PY_FILES})
   file(CREATE_LINK ${CMAKE_CURRENT_SOURCE_DIR}/ghostwarp/${f} ${pkg}/${f} SYMBOLIC)
 endforeach()
@@ -17,5 +17,9 @@ target_include_directories(gw_python_core PRIVATE ${PROJECT_SOURCE_DIR}/include)
 set_target_properties(gw_python_core PROPERTIES OUTPUT_NAME _core LIBRARY_OUTPUT_DIRECTORY ${pkg})
 if(GW_BUILD_TESTS)
   add_test(NAME python.unit COMMAND ${Python3_EXECUTABLE} -m unittest discover -s ${CMAKE_CURRENT_SOURCE_DIR}/tests -v)
-  set_tests_properties(python.unit PROPERTIES LABELS python ENVIRONMENT "PYTHONPATH=${CMAKE_BINARY_DIR}/python;GW_CACHE=off")
+  foreach(e heat nbody)  # each checks its result and fails if it is wrong
+    add_test(NAME python.example.${e} COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/examples/${e}.py)
+  endforeach()
+  set_tests_properties(python.unit python.example.heat python.example.nbody PROPERTIES LABELS python TIMEOUT 120
+                       ENVIRONMENT "PYTHONPATH=${CMAKE_BINARY_DIR}/python;GW_CACHE=off")
 endif()
