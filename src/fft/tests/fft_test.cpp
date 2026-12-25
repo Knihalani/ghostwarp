@@ -1,4 +1,5 @@
 // Transforms against an independent recursive DFT in higher precision, for every type, layout and algorithm. Arrays end at an unmapped page.
+#include "base/cpu.h"
 #include "fft/fft.h"
 
 #include <gtest/gtest.h>
@@ -174,6 +175,44 @@ TEST(Fft, Lengths) {
 }
 TEST(Fft, Large) {
   for (Type t : {Type::C2C, Type::R2C, Type::C2R, Type::Z2Z, Type::D2Z, Type::Z2D}) for (int64_t n : {1 << 17, 3 << 16, 100000, 1 << 19}) { check({t, {n}}); if (HasFailure()) return; }
+}
+// Larger than the caches: slabs and tiles, against the direct way (which the tests of smaller arrays check).
+template <class T> void compare_tiles(Type t, const std::vector<int64_t>& n, int64_t batch, bool in_place) {
+  const bool r2c = t == Type::R2C || t == Type::D2Z;
+  gw::fft::Plan *a = nullptr, *b = nullptr;
+  ASSERT_EQ(gw::fft::plan_many(&a, uint32_t(n.size()), n.data(), nullptr, 1, 0, nullptr, 1, 0, t, batch), GW_OK);
+  ASSERT_EQ(gw::fft::plan_many(&b, uint32_t(n.size()), n.data(), nullptr, 1, 0, nullptr, 1, 0, t, batch, gw::fft::kNoTiles), GW_OK);
+  EXPECT_NE(std::string(gw::fft::describe(a)).find("tiles"), std::string::npos) << gw::fft::describe(a);
+  size_t in_bytes, out_bytes;
+  gw::fft::span_bytes(a, in_place, &in_bytes, &out_bytes);
+  for (bool inverse : {false, true}) {
+    if (r2c && inverse) break;
+    Guarded in(std::max(in_bytes, in_place ? out_bytes : 0)), out(out_bytes), want(out_bytes);
+    std::mt19937_64 g(5);
+    std::uniform_real_distribution<double> u(-1, 1);
+    for (size_t i = 0; i < in_bytes / sizeof(T); i++) reinterpret_cast<T*>(in.p)[i] = T(u(g));
+    ASSERT_EQ(gw::fft::exec(b, in.p, want.p, inverse), GW_OK);
+    if (in_place && r2c) {                              // the padded layout: move the rows apart
+      const int64_t row = n.back(), wide = 2 * (row / 2 + 1);
+      for (int64_t j = (int64_t(in_bytes / sizeof(T)) + wide - 1) / wide; j-- > 0;) memmove(reinterpret_cast<T*>(in.p) + j * wide, reinterpret_cast<T*>(in.p) + j * row, size_t(row) * sizeof(T));
+    }
+    ASSERT_EQ(gw::fft::exec(a, in.p, in_place ? in.p : out.p, inverse), GW_OK);
+    const T *x = reinterpret_cast<const T*>(in_place ? in.p : out.p), *y = reinterpret_cast<const T*>(want.p);
+    double e = 0, q = 0;
+    for (size_t i = 0; i < out_bytes / sizeof(T); i++) { e += (double(x[i]) - y[i]) * (double(x[i]) - y[i]); q += double(y[i]) * y[i]; }
+    EXPECT_LT(std::sqrt(e / q), sizeof(T) == 8 ? 1e-15 : 5e-7) << gw::fft::describe(a) << (in_place ? " in place" : "") << (inverse ? " inverse" : "");
+  }
+  gw::fft::destroy(a); gw::fft::destroy(b);
+}
+TEST(Fft, LargeTwoAndThreeDimensions) {
+  if (gw::isa() < gw::Isa::Avx512Base) GTEST_SKIP();
+  for (bool in_place : {false, true}) {
+    for (const std::vector<int64_t>& n : std::vector<std::vector<int64_t>>{{1024, 1100}, {2048, 1024}, {120, 96, 110}, {128, 128, 128}}) {
+      for (Type t : {Type::C2C, Type::R2C}) compare_tiles<float>(t, n, 1, in_place);
+      for (Type t : {Type::Z2Z, Type::D2Z}) compare_tiles<double>(t, n, 2, in_place);
+      if (HasFailure()) return;
+    }
+  }
 }
 TEST(Fft, Batches) {
   for (Type t : kAll) for (int64_t n : {8, 15, 64, 100, 256, 1000}) {

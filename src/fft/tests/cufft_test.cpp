@@ -36,7 +36,8 @@ std::vector<Z> noise(size_t n, bool real) {
   return x;
 }
 // The transforms run as native launches. While the build still contains the skeleton of the runtime, there is nothing to run them on.
-#define NEEDS_RUNTIME() do { if (gwStreamSync(nullptr) == GW_ERROR_NOT_IMPLEMENTED) GTEST_SKIP() << "this build has no runtime"; } while (0)
+gwResult probe() { return gwLaunchNative([](void*) -> gwResult { return GW_OK; }, nullptr, 0, nullptr, 0, nullptr); }
+#define NEEDS_RUNTIME() do { if (probe() == GW_ERROR_NOT_IMPLEMENTED) GTEST_SKIP() << "this build has no runtime"; } while (0)
 void sync() { ASSERT_EQ(gwStreamSync(nullptr), GW_OK); }
 template <class V> double error(const V& got, const std::vector<Z>& want, size_t n) {
   double e = 0, q = 0;

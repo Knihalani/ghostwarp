@@ -107,7 +107,7 @@ TEST(FftKernels, InRegisters) {
             Blob b;
             StackOptions o;
             const int64_t cx = dbl ? 16 : 8, dist = (n + gap) * cx;
-            o.dbl = dbl; o.inverse = inverse; o.how = Batch::Short; o.in_dist = o.out_dist = dist; o.prefetch = prefetch;
+            o.dbl = dbl; o.inverse = inverse; o.how = Batch::Short; o.in_dist = o.out_dist = dist; o.prefetch = prefetch; o.nt = true;
             Stack f(b, n, o);
             Short single(b, n, dbl, inverse);
             ASSERT_TRUE(b.commit());
@@ -118,6 +118,11 @@ TEST(FftKernels, InRegisters) {
             for (int64_t t = 0; t < count; t++) put(in.p + t * dist, refs[t % 3]->in, dbl);
             f.run(in.p, out.p, 3, nullptr);
             for (int64_t t = 0; t < count; t++) EXPECT_LT(error(out.p + t * dist, refs[t % 3]->out, dbl), limit(dbl)) << n << (dbl ? " f64 " : " f32 ") << t;
+            if (f.can_stream()) {
+              Guarded streamed(bytes);
+              f.run(in.p, streamed.p, 3, nullptr, true);
+              for (int64_t t = 0; t < count; t++) EXPECT_EQ(memcmp(streamed.p + t * dist, out.p + t * dist, size_t(n * cx)), 0) << n << " streaming differs";
+            }
             f.run(in.p, in.p, 3, nullptr);
             EXPECT_EQ(memcmp(in.p, out.p, size_t(n * cx)), 0) << n << " in place differs";
             single.run(in.p, out.p);                    // what is in there now is as good an input as any

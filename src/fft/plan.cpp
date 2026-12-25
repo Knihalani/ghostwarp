@@ -1,5 +1,7 @@
 #include "fft/fft.h"
 
+#include <immintrin.h>
+
 #include <algorithm>
 #include <cstring>
 #include <functional>
@@ -57,7 +59,8 @@ bool fuse(const Stage& a, const Stage& b, uint32_t slots, Stage* out) {
 }
 
 // Results of at least this size are written around the caches where possible.
-constexpr double kStreamBytes = 8 << 20;
+constexpr double kStreamBytes = 8 << 20;                // (not in several dimensions: there the next stage wants the results in the cache)
+constexpr int64_t kTiledBytes = 4 << 20;               // see Builder::tiled
 void store_fence() { asm volatile("sfence" ::: "memory"); }
 
 double line_ns(int64_t n, bool dbl) { double l = 1; for (int64_t m = n; m > 1; m /= 2) l += 1; return 5.0 * double(n) * l / (dbl ? 25.0 : 50.0) + 5; }
@@ -92,7 +95,7 @@ enum class Side : uint8_t { In, Out, Tmp };
 class Builder {
  public:
   Builder(Program& p, const Desc& d, uint32_t flags, bool inverse)
-      : slots((flags & kSerial) ? 1 : rt::num_slots()), p(p), d(d), dbl(is_dbl(d.type)), inverse(inverse), portable((flags & kPortable) || isa() < Isa::Avx512Base), measure(flags & kMeasure) {}
+      : slots((flags & kSerial) ? 1 : rt::num_slots()), p(p), d(d), dbl(is_dbl(d.type)), inverse(inverse), portable((flags & kPortable) || isa() < Isa::Avx512Base), measure(flags & kMeasure), no_tiles(flags & kNoTiles) {}
 
   void build() {
     const int64_t re = dbl ? 8 : 4, cx = 2 * re;
@@ -105,6 +108,7 @@ class Builder {
     ax.push_back({d.batch, d.idist * ie, d.odist * oe, rank});
 
     if (rank == 1 && big(ax, r2c, c2r, ie, oe)) return;
+    if (rank > 1 && !c2r && tiled(ax, r2c)) return;
 
     if (c2r) {
       if (rank == 1) { lines(ax, last, Side::In, Side::Out, true); return; }
@@ -134,7 +138,7 @@ class Builder {
  private:
   Program& p;
   const Desc& d;
-  bool dbl, inverse, portable, measure;
+  bool dbl, inverse, portable, measure, no_tiles;
 
   static const uint8_t* src(Side s, const uint8_t* in, uint8_t* out, uint8_t* tmp) { return s == Side::In ? in : s == Side::Out ? out : tmp; }
   static uint8_t* dst(Side s, uint8_t* out, uint8_t* tmp) { return s == Side::Out ? out : tmp; }
@@ -209,7 +213,7 @@ class Builder {
     o.dbl = dbl; o.inverse = inverse; o.portable = portable; o.measure = measure;
     double lines_total = double(ax.back().n);
     for (size_t i = 0; i + 1 < ax.size(); i++) if (int(i) != a) lines_total *= double(ax[i].n);
-    const bool stream = o.nt = from != to && to == Side::Out && t.os == oe && lines_total * double(out_n * oe) >= kStreamBytes;
+    const bool stream = o.nt = d.rank == 1 && from != to && to == Side::Out && t.os == oe && lines_total * double(out_n * oe) >= kStreamBytes;
     p.lines.push_back(real ? make_real_line(p.blob, t.n, o) : make_complex_line(p.blob, t.n, o));
     const Line* line = p.lines.back().get();
     const bool pack = t.is != ie && in_n > 1, unpack = t.os != oe && out_n > 1;
@@ -271,6 +275,7 @@ class Builder {
     double total = double(l.n) * double(l.is + l.os);
     for (const LoopDim& x : loops) total *= double(x.n);
     o.prefetch = total > 48 << 10 && !(halves && inverse);
+    o.nt = d.rank == 1 && !halves && from != to && to == Side::Out && total * double(l.os) / double(l.is + l.os) >= kStreamBytes;
     p.stacks.push_back(std::make_unique<Stack>(p.blob, halves ? h : n, o));
     const Stack* st = p.stacks.back().get();
     const int64_t W = st->width();
@@ -285,9 +290,11 @@ class Builder {
     s.scratch = up64(std::max(line->scratch(), st->tmp_bytes() + (halves && inverse ? size_t(side * W) : 0)));
     s.ns = double(s.jobs * W) * line_ns(n, dbl) * (real ? 0.6 : 1.0);
     s.name = std::string(real ? "real " : "") + "stacks " + std::to_string(n) + (how == Batch::Short ? " in registers" : "") + (halves ? " via half length" : "");
+    const bool stream = o.nt && st->can_stream();
+    if (stream) s.name += ", streamed";
     // k groups of W transforms.
     const auto work = [=, inv = inverse](const uint8_t* x, uint8_t* y, int64_t k, uint8_t* sc) {
-      if (!halves) { st->run(x, y, k, sc); return; }
+      if (!halves) { st->run(x, y, k, sc, stream && x != y); return; }
       for (int64_t g = 0; g < k; g++, x += W * l.is, y += W * l.os) {
         if (inv) {
           uint8_t* z = sc + up64(st->tmp_bytes());
@@ -318,8 +325,84 @@ class Builder {
           j++;
         }
       }
+      if (stream) store_fence();
     };
     p.stages.push_back(std::move(s));
+    return true;
+  }
+
+  // Two and three dimensions, larger than the caches. Along the slowest axis neighbouring elements are far apart, often by a multiple of a cache's way: they compete
+  // for a few cache sets and the hardware prefetcher does not follow. So the slabs (everything but the slowest axis) are transformed one by one in private
+  // memory and then dealt out to tiles, one vector of columns each, contiguous in memory; the last trip reads tile by tile and writes the result around the cache.
+  bool tiled(const std::vector<LoopDim>& ax, bool r2c) {
+    const int64_t cx = dbl ? 16 : 8, W = 128 / cx, cell = 128, n0 = ax[0].n;
+    const int last = int(d.rank) - 1;
+    if (portable || no_tiles || n0 < 16 || !smooth(n0)) return false;
+    int64_t slab = cx;                                  // bytes
+    for (int a = last; a > 0; a--) {
+      if (ax[size_t(a)].os != slab) return false;
+      slab *= a == last && r2c ? ax[size_t(a)].n / 2 + 1 : ax[size_t(a)].n;
+    }
+    if (slab * n0 < kTiledBytes || slab > (1 << 20) || slab < 4 * cell || ax[0].os < slab || ax[0].os * n0 >= (int64_t(1) << 31) - (1 << 20)) return false;
+    std::vector<LoopDim> one = ax;
+    one.back().n = 1;
+    if (r2c) { lines(one, last, Side::In, Side::Out, true); one[size_t(last)].n = ax[size_t(last)].n / 2 + 1; }
+    else axis(one, last, Side::In, Side::Out);
+    for (LoopDim& x : one) x.is = x.os;
+    for (int a = last - 1; a > 0; a--) axis(one, a, Side::Out, Side::Out);
+    std::vector<Stage> inner = std::move(p.stages);
+    p.stages.clear();
+    size_t scratch = 0;
+    Stage s;
+    for (const Stage& x : inner) {
+      size_t i = 0;
+      while (i < x.outer.size() && x.outer[i].n == 1) i++;
+      if (i == x.outer.size() || x.outer[i].axis != 0) return false;  // lanes run along the slowest axis: not separable into slabs
+      scratch = std::max(scratch, up64(x.scratch));
+      s.ns += x.ns;
+      s.name += (s.name.empty() ? "[" : ", ") + x.name;
+    }
+    const int64_t os = ax[0].os, full = slab / cell, rest = slab % cell, tiles = full + (rest != 0), pitch = (n0 + 5) * cell;
+    p.tmp = size_t(tiles * pitch);
+    p.repeat = {ax.back()};
+    s.jobs = n0;
+    s.scratch = scratch + up64(size_t(slab));
+    s.name += "] to tiles";
+    s.run = [=](int64_t b, int64_t e, const uint8_t* in, uint8_t*, uint8_t* tmp, uint8_t* sc) {
+      uint8_t* mine = sc + scratch;
+      for (int64_t j = b; j < e; j++) {
+        // The stages compute addresses in the output for slab j; this puts slab j into private memory.
+        uint8_t* out = reinterpret_cast<uint8_t*>(reinterpret_cast<uintptr_t>(mine) - uintptr_t(j * os));
+        for (const Stage& x : inner) x.run(j * (x.jobs / n0), (j + 1) * (x.jobs / n0), in, out, tmp, sc);
+        for (int64_t t = 0; t < full; t++) {
+          const float* from = reinterpret_cast<const float*>(mine + t * cell);
+          float* to = reinterpret_cast<float*>(tmp + t * pitch + j * cell);
+          for (int i = 0; i < 32; i += 8) _mm256_stream_ps(to + i, _mm256_load_ps(from + i));
+        }
+        if (rest) memcpy(tmp + full * pitch + j * cell, mine + full * cell, size_t(rest));
+      }
+      store_fence();
+    };
+    p.stages.push_back(std::move(s));
+
+    ColOptions o;
+    o.dbl = dbl; o.inverse = inverse; o.in_stride = cell; o.out_stride = os; o.nt = true;
+    o.radices = choose_col(n0, dbl, measure);
+    p.cols.push_back(std::make_unique<Col>(p.blob, n0, o));
+    const Col *main = p.cols.back().get(), *tail = main;
+    if (rest) { o.lanes = int(rest / cx); p.cols.push_back(std::make_unique<Col>(p.blob, n0, o)); tail = p.cols.back().get(); }
+    Stage c;
+    c.jobs = tiles;
+    c.scratch = main->tmp_bytes();
+    c.ns = double(slab / cx) * line_ns(n0, dbl);
+    c.name = "tiles " + std::to_string(n0) + " (";
+    for (size_t i = 0; i < o.radices.size(); i++) c.name += (i ? "x" : "") + std::to_string(o.radices[i]);
+    c.name += ")";
+    c.run = [=](int64_t b, int64_t e, const uint8_t*, uint8_t* out, uint8_t* tmp, uint8_t* sc) {
+      for (int64_t t = b; t < e; t++) (t < full ? main : tail)->run(tmp + t * pitch, out + t * cell, sc);
+      store_fence();
+    };
+    p.stages.push_back(std::move(c));
     return true;
   }
 
@@ -330,8 +413,8 @@ class Builder {
     if (portable || ax[0].is != ie || ax[0].os != oe || (real && n % 2)) return false;
     const int64_t h = real ? n / 2 : n, bytes = h * cx;
     if (!smooth(h) || h % W) return false;
-    const bool many = d.batch >= int64_t(slots) && bytes <= (1 << 19);  // then a thread per transform is better
-    if (bytes < (slots > 1 && !many ? (1 << 16) : (1 << 19))) return false;
+    const bool many = d.batch >= int64_t(slots) && bytes <= (int64_t(4) << 20);  // then a thread per transform is better
+    if (many || bytes < (slots > 1 ? (1 << 16) : (1 << 19))) return false;
     BigOptions o;
     const BigChoice c = choose_big(h, dbl, measure);
     if (c.a.empty()) return false;
@@ -417,7 +500,8 @@ static Desc padded_desc(const Desc& d) {
   int64_t* st = is_r2c(d.type) ? q.istride : q.ostride;
   int64_t s = 1;
   for (uint32_t a = d.rank; a-- > 0;) { st[a] = s; s *= a == last ? 2 * (d.n[a] / 2 + 1) : d.n[a]; }
-  (is_r2c(d.type) ? q.idist : q.odist) = s;
+  int64_t& dist = is_r2c(d.type) ? q.idist : q.odist;
+  dist = std::max(dist, s);                             // a larger distance was asked for: keep it
   return q;
 }
 
@@ -455,12 +539,6 @@ gwResult plan(Plan** out, const Desc& d, uint32_t flags) {
   return GW_OK;
 }
 
-static int64_t natural_dist(const int64_t* n, uint32_t rank, bool halved) {
-  int64_t s = 1;
-  for (uint32_t a = 0; a < rank; a++) s *= a == rank - 1 && halved ? n[a] / 2 + 1 : n[a];
-  return s;
-}
-
 gwResult plan_many(Plan** out, uint32_t rank, const int64_t* n, const int64_t* inembed, int64_t istride, int64_t idist, const int64_t* onembed, int64_t ostride,
                    int64_t odist, Type type, int64_t batch, uint32_t flags, bool keep_strides) {
   if (!out || !n || rank < 1 || rank > 3) return GW_ERROR_INVALID_VALUE;
@@ -480,21 +558,21 @@ gwResult plan_many(Plan** out, uint32_t rank, const int64_t* n, const int64_t* i
   side(inembed, istride, idist, is_c2r(type), d.istride, &d.idist);
   side(onembed, ostride, odist, is_r2c(type), d.ostride, &d.odist);
   const gwResult r = plan(out, d, flags);
-  const bool unit = !keep_strides || (istride == 1 && ostride == 1 && (batch == 1 || (idist == natural_dist(n, rank, is_c2r(type)) && odist == natural_dist(n, rank, is_r2c(type)))));
+  const bool unit = !keep_strides || (istride == 1 && ostride == 1);
   if (r == GW_OK && !inembed && !onembed && unit && (is_r2c(type) || is_c2r(type)) && (rank > 1 || batch > 1)) (*out)->natural = true;
   return r;
 }
 
 void destroy(Plan* p) { delete p; }
-size_t scratch_bytes(const Plan* p) { return p ? p->tmp : 0; }
+size_t scratch_bytes(const Plan* p) { return p && p->tmp ? p->tmp + 64 : 0; }
 const char* describe(const Plan* p) { return p ? p->text.c_str() : ""; }
 
-gwResult exec(const Plan* p, const void* in, void* out, bool inverse, void* scratch, size_t scratch_size) {
+gwResult exec(const Plan* p, const void* in, void* out, bool inverse, void* scratch, size_t scratch_size, bool serial) {
   if (!p || !in || !out) return GW_ERROR_INVALID_VALUE;
   if (in == out && p->natural) {
     std::call_once(p->padded_once, [&] { Plan* q = nullptr; if (plan(&q, padded_desc(p->d), p->flags) == GW_OK) p->padded.reset(q); });
     if (!(p = p->padded.get())) return GW_ERROR_OUT_OF_MEMORY;
-    if (p->tmp > scratch_size) { scratch = nullptr; scratch_size = 0; }
+    if (scratch_bytes(p) > scratch_size) { scratch = nullptr; scratch_size = 0; }
   }
   if (is_r2c(p->d.type)) inverse = false;
   if (is_c2r(p->d.type)) inverse = true;
@@ -512,7 +590,7 @@ gwResult exec(const Plan* p, const void* in, void* out, bool inverse, void* scra
     if (nested) return GW_ERROR_INVALID_VALUE;          // leases are not allowed inside regions
     lease = rt::ScratchLease(g->tmp + 64);
     if (!(tmp = static_cast<uint8_t*>(lease.data()))) return GW_ERROR_OUT_OF_MEMORY;
-  } else if (g->tmp > scratch_size && tmp) return GW_ERROR_INVALID_VALUE;
+  } else if (g->tmp && up64(reinterpret_cast<uintptr_t>(tmp)) - reinterpret_cast<uintptr_t>(tmp) + g->tmp > scratch_size) return GW_ERROR_INVALID_VALUE;
   tmp = reinterpret_cast<uint8_t*>(up64(reinterpret_cast<uintptr_t>(tmp)));
 
   struct Job { const Stage* s; const uint8_t* in; uint8_t *out, *tmp; int64_t chunk; };
@@ -521,7 +599,7 @@ gwResult exec(const Plan* p, const void* in, void* out, bool inverse, void* scra
     uint8_t* sc = reinterpret_cast<uint8_t*>(up64(reinterpret_cast<uintptr_t>(rt::worker_ctx(slot).scratch)));
     j.s->run(int64_t(b) * j.chunk, std::min(int64_t(e) * j.chunk, j.s->jobs), j.in, j.out, j.tmp, sc);
   };
-  auto run_all = [&](bool serial, uint32_t slot) {
+  auto run_all = [&](bool alone, uint32_t slot) {
     int64_t reps = 1;
     for (const LoopDim& r : g->repeat) reps *= r.n;
     for (int64_t rep = 0; rep < reps; rep++) {
@@ -531,7 +609,7 @@ gwResult exec(const Plan* p, const void* in, void* out, bool inverse, void* scra
       for (size_t i = 0; i < g->stages.size(); i++) {
         const Stage& s = g->stages[i];
         if (wrap && i + 1 == g->stages.size()) memcpy(y + wrap, y, is_dbl(p->d.type) ? 16 : 8);
-        if (serial) { s.run(0, s.jobs, x, y, tmp, reinterpret_cast<uint8_t*>(up64(reinterpret_cast<uintptr_t>(rt::worker_ctx(slot).scratch)))); continue; }
+        if (alone) { s.run(0, s.jobs, x, y, tmp, reinterpret_cast<uint8_t*>(up64(reinterpret_cast<uintptr_t>(rt::worker_ctx(slot).scratch)))); continue; }
         Job j{&s, x, y, tmp, 1};
         const int64_t want = std::min<int64_t>(s.jobs, 16 * int64_t(rt::num_slots()));  // enough chunks for stealing to even things out
         j.chunk = (s.jobs + want - 1) / want;
@@ -552,7 +630,7 @@ gwResult exec(const Plan* p, const void* in, void* out, bool inverse, void* scra
   }
   rt::Lead lead;
   if (gwResult r = rt::reserve_worker_memory(0, 0, per_slot); r != GW_OK) return r;
-  if (p->flags & kSerial) run_all(true, lead.slot()); else run_all(false, 0);
+  if (serial || (p->flags & kSerial)) run_all(true, lead.slot()); else run_all(false, 0);
   return GW_OK;
 }
 

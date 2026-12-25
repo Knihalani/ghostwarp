@@ -255,15 +255,17 @@ Col::Col(Blob& b, int64_t n, const ColOptions& o) {
       rows *= rq; tw *= rq;
     }
     build(b, k, o.dbl, loops);
-    if (!first) {
-      std::vector<uint8_t>& tab = b.table(&k.tw_off);
+    auto fill = [&](Kern& kern) {
+      std::vector<uint8_t>& tab = b.table(&kern.tw_off);
       Roots rt(s * r);
       for (int64_t g = 0; g < s; g++) {
         int64_t K = 0, x = g, w = s;
         for (int q = t - 1; q >= 0; q--) { int64_t rq = o.radices[size_t(q)]; w /= rq; K += (x % rq) * w; x /= rq; }
-        append_slots(tab, k.slots, rt, s * r, o.dbl, 1, [&](int) { return K; });
+        append_slots(tab, kern.slots, rt, s * r, o.dbl, 1, [&](int) { return K; });
       }
-    }
+    };
+    if (!first) fill(k);
+    if (o.nt && last && !first && !lanes && o.out_stride % 64 == 0) { nt_ = k; nt_.desc.nt = true; nt_.desc.prefetch_out = 0; build(b, nt_, o.dbl, loops); fill(nt_); }
     s *= r; m = m2;
   }
   tmp_bytes_ = np == 1 ? 0 : size_t(n * 2 * vb);
@@ -330,6 +332,7 @@ Stack::Stack(Blob& b, int64_t n, const StackOptions& o) {
     p.in_stride = o.in_dist; p.out_stride = o.out_dist;
     if (o.prefetch) { p.prefetch_in = width_ * o.in_dist; p.prefetch_out = width_ * o.out_dist; }
     build(b, k_[0], o.dbl, {{1, width_ * o.in_dist, width_ * o.out_dist, 0}});
+    if (o.nt && o.out_dist % 64 == 0) { nt_ = k_[0]; nt_.desc.nt = true; nt_.desc.prefetch_out = 0; build(b, nt_, o.dbl, {{1, width_ * o.in_dist, width_ * o.out_dist, 0}}); }
     return;
   }
   if (n <= 64 || o.kind != Kind::Complex) {

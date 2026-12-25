@@ -105,31 +105,35 @@ class Row {
   bool tail0_ = false;                                  // the last block of pass 0 overlaps the one before it
 };
 
-struct ColOptions { bool dbl = false, inverse = false; std::vector<int> radices; int64_t in_stride = 0, out_stride = 0; int lanes = 0; bool prefetch = false; };
-// Strides in bytes. lanes 0 = full. prefetch: the next group of columns, for matrices larger than the cache.
+struct ColOptions { bool dbl = false, inverse = false; std::vector<int> radices; int64_t in_stride = 0, out_stride = 0; int lanes = 0; bool prefetch = false, nt = false; };
+// Strides in bytes. lanes 0 = full. prefetch: the next group of columns, for matrices larger than the cache. nt: a last pass with non-temporal stores is used when
+// the output is 64-byte aligned (full lanes and more than one pass only).
 
 // m-point transforms of `lanes` neighbouring columns of interleaved data, rows in_stride / out_stride bytes apart.
 class Col {
  public:
   Col(Blob& b, int64_t m, const ColOptions& o);
-  void resolve(const Blob& b) { for (Kern& k : k_) k.resolve(b); }
+  void resolve(const Blob& b) { for (Kern& k : k_) k.resolve(b); if (nt_.desc.nt) nt_.resolve(b); }
   size_t tmp_bytes() const { return tmp_bytes_; }
   int passes() const { return int(k_.size()); }
   const Kern& kern(int p) const { return k_[size_t(p)]; }
   void run(const uint8_t* in, uint8_t* out, uint8_t* tmp) const {
     const int np = passes();
-    for (int p = 0; p < np; p++) k_[size_t(p)].run(p == 0 ? in : tmp, p + 1 == np ? out : tmp, 0, k_[size_t(p)].outer);
+    const bool stream = nt_.desc.nt && (reinterpret_cast<uintptr_t>(out) & 63) == 0;
+    for (int p = 0; p < np; p++) { const Kern& k = p + 1 == np && stream ? nt_ : k_[size_t(p)]; k.run(p == 0 ? in : tmp, p + 1 == np ? out : tmp, 0, k.outer); }
   }
 
  private:
   std::vector<Kern> k_;
+  Kern nt_;
   size_t tmp_bytes_ = 0;
 };
 
 enum class Kind : uint8_t { Complex, RealToHalf, HalfToReal };
 // How to compute many short transforms: Lanes = one transform per lane; Short = one or two at a time, completely in registers (Pass::radix2); Lines = one by one.
 enum class Batch : uint8_t { Lanes, Short, Lines };
-struct StackOptions { bool dbl = false, inverse = false; Kind kind = Kind::Complex; int64_t in_dist = 0, out_dist = 0; bool prefetch = false; Batch how = Batch::Lanes; };  // bytes between transforms
+struct StackOptions { bool dbl = false, inverse = false; Kind kind = Kind::Complex; int64_t in_dist = 0, out_dist = 0; bool prefetch = false; Batch how = Batch::Lanes; bool nt = false; };
+// Distances: bytes between transforms. nt: with Batch::Short, also make a kernel with non-temporal stores.
 
 // Short transforms, a vector of them at a time, each contiguous. Up to 64 points: one codelet that transposes, transforms and transposes back in registers. Longer
 // complex ones: the same steps through a buffer. in == out is allowed if every transform overwrites itself.
@@ -139,10 +143,16 @@ class Stack {
   static bool possible(int64_t n, bool dbl, Kind kind);         // Batch::Lanes
   static bool possible_short(int64_t n, bool dbl);              // Batch::Short, complex only
   int64_t width() const { return width_; }                      // transforms per group
-  void resolve(const Blob& b) { for (Kern& k : k_) k.resolve(b); }
+  void resolve(const Blob& b) { for (Kern& k : k_) k.resolve(b); if (nt_.desc.nt) nt_.resolve(b); }
   size_t tmp_bytes() const { return tmp_bytes_; }
-  void run(const uint8_t* in, uint8_t* out, int64_t groups, uint8_t* tmp) const {
-    if (k_.size() == 1) { k_[0].fn(in, out, k_[0].tw, k_[0].cst, groups, 0); return; }
+  bool can_stream() const { return nt_.desc.nt; }
+  // stream: write around the caches if there is a kernel for it and out is aligned; the caller issues the store fence.
+  void run(const uint8_t* in, uint8_t* out, int64_t groups, uint8_t* tmp, bool stream = false) const {
+    if (k_.size() == 1) {
+      const Kern& k = stream && nt_.desc.nt && (reinterpret_cast<uintptr_t>(out) & 63) == 0 ? nt_ : k_[0];
+      k.fn(in, out, k.tw, k.cst, groups, 0);
+      return;
+    }
     for (int64_t g = 0; g < groups; g++, in += group_in_, out += group_out_) {
       k_[0].run(in, tmp, 0, k_[0].outer);
       k_[1].run(tmp, tmp, 0, k_[1].outer);
@@ -154,6 +164,7 @@ class Stack {
 
  private:
   std::vector<Kern> k_;
+  Kern nt_;
   size_t tmp_bytes_ = 0;
   int64_t group_in_ = 0, group_out_ = 0, width_ = 0;
 };

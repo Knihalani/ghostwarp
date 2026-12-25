@@ -28,7 +28,9 @@ struct Desc {
   int64_t batch = 1, idist = 0, odist = 0;
 };
 
-enum PlanFlags : uint32_t { kSerial = 1, kPortable = 2, kMeasure = 4 };  // one thread; reference implementation; choose by timing candidates instead of the cost model
+// One thread; reference implementation; choose by timing candidates instead of the cost model; do not regroup large multi-dimensional transforms into tiles (for
+// comparisons).
+enum PlanFlags : uint32_t { kSerial = 1, kPortable = 2, kMeasure = 4, kNoTiles = 8 };
 
 struct Plan;                                            // immutable, may be shared by threads
 gwResult plan(Plan** out, const Desc& d, uint32_t flags = 0);
@@ -36,10 +38,12 @@ gwResult plan(Plan** out, const Desc& d, uint32_t flags = 0);
 gwResult plan_many(Plan** out, uint32_t rank, const int64_t* n, const int64_t* inembed, int64_t istride, int64_t idist, const int64_t* onembed, int64_t ostride,
                    int64_t odist, Type type, int64_t batch, uint32_t flags = 0, bool keep_strides = false);
 void destroy(Plan* p);
-size_t scratch_bytes(const Plan* p);                    // shared temporary memory a call needs, 64-byte aligned; 0 for small transforms
-// scratch may be null: then the call leases memory. inverse is ignored for real transforms. in == out is allowed if the layouts match; for contiguous real
-// transforms made by plan_many it selects cuFFT's in-place layout, in which every row of the real side is padded to 2 * (n/2 + 1) numbers.
-gwResult exec(const Plan* p, const void* in, void* out, bool inverse, void* scratch = nullptr, size_t scratch_size = 0);
+size_t scratch_bytes(const Plan* p);                    // shared temporary memory a call needs (any alignment); 0 for small transforms
+// scratch may be null: then the call leases memory. inverse is ignored for real transforms. in == out is allowed if the layouts match; for real
+// transforms made by plan_many with unit strides and without embedding it selects cuFFT's in-place layout, in which every row of the real side is padded to
+// 2 * (n/2 + 1) numbers (and the distance is at least that of such an array).
+// serial: on the calling thread only.
+gwResult exec(const Plan* p, const void* in, void* out, bool inverse, void* scratch = nullptr, size_t scratch_size = 0, bool serial = false);
 // Bytes from the first element to behind the last one that a call may touch.
 void span_bytes(const Plan* p, bool in_place, size_t* in, size_t* out);
 // One line: algorithm, radices, code size. For logs and benchmarks. Valid until the plan is destroyed.
