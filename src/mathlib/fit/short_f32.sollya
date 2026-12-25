@@ -1,0 +1,19 @@
+// Polynomials of logf and log2f in device/exp_log_f32.h and of the sine in device/trig_f32.h, evaluated in fp32. Run: sollya short_f32.sollya
+prec = 165;
+show = proc(title, p, f, dom, monomials) {
+  var i;
+  display = decimal!;
+  print("//", title, "relative error 2^" @ round(log2(dirtyinfnorm(p / f - 1, dom)), 10, RN), "on", dom);
+  display = hexadecimal!;
+  for i in monomials do print("   ", coeff(p, i) @ "f,");
+};
+d = [-0.25; 0.5];
+// Behind the table of log2f.
+f = log2(1 + x) / x;
+near = [-0.0372; 0.0626];
+show("log2", fpminimax(f, [|1,2,3,4|], [|SG...|], near, relative, 0x1.715476p0), f, near, [|1,2,3,4|]);
+f = log(1 + x) / x;
+show("log", fpminimax(f, [|1,2,3,4,5,6,7,8,9|], [|SG...|], d, relative, 1), f, d, [|1,2,3,4,5,6,7,8,9|]);
+f = sin(x) / x;
+q = [1b-20; 1.5708];
+show("sin", fpminimax(f, [|2,4,6,8|], [|SG...|], q, relative, 1), f, q, [|2,4,6,8|]);

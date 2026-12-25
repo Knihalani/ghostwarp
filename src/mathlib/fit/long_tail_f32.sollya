@@ -1,0 +1,16 @@
+// Polynomials of device/tail_f32.h. Run: sollya long_tail_f32.sollya. All are evaluated in double and need about 2^-31 relative accuracy.
+prec = 200;
+show = proc(title, f, deg, dom) {
+  var p, i;
+  p = fpminimax(f, deg, [|D...|], dom, relative);
+  display = decimal!;
+  print("// relative error 2^" @ round(log2(dirtyinfnorm(p/f - 1, dom)), 12, RN), "on", dom);
+  display = hexadecimal!;
+  print("inline constexpr double " @ title @ "[] = {");
+  for i from 0 to deg do print("   ", coeff(p, i) @ ",");
+  print("};");
+};
+show("kExp2TailD", (2^x - 1)/x, 7, [-0.5;0.5]);
+show("kLog1pShortD", (log1p(x) - x)/x^2, 13, [-0.25;0.5]);
+// erfcx(x) = t P(t) with t = 1 / (1 + x / 2)
+show("kErfcxD", exp((2/x - 2)^2) * erfc(2/x - 2) / x, 13, [0.02;1]);
