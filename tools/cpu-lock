@@ -1,37 +1,80 @@
 #!/usr/bin/env bash
-# Phase-fair CPU lock so benchmarks are never measured while other work runs.
+# Share the CPU between builds, tests and benchmarks without spoiling timings.
 #
 #   tools/cpu-lock shared    <cmd...>   builds, tests - up to GW_LOCK_SLOTS at once
-#   tools/cpu-lock exclusive <cmd...>   benchmarks - waits for quiet, runs alone
+#   tools/cpu-lock exclusive <cmd...>   benchmarks - one at a time, everything else paused
 #
-# Shared jobs that are waiting enter together as one batch, then one exclusive
-# job runs, and so on. Neither kind can starve the other, and a queue of
-# alternating requests does not degrade into running one job at a time.
+# Shared jobs live in a freezer cgroup. A benchmark does not wait for them to
+# finish: it freezes them, runs, and thaws them, so a long or hung job delays
+# nobody. Between two benchmarks shared jobs get at least as much time as the
+# last benchmark took. Nested calls run directly. Without a writable freezer
+# cgroup, benchmarks wait until the shared jobs have finished.
+#
+# Limits, after which the command is terminated: GW_LOCK_MAX seconds for shared
+# jobs (default 1200), GW_LOCK_EXCL_MAX for exclusive ones (default 90).
 set -euo pipefail
 mode=${1:?usage: cpu-lock shared|exclusive cmd...}; shift
+case $mode in shared|exclusive) ;; *) echo "cpu-lock: unknown mode '$mode'" >&2; exit 2 ;; esac
+held=${GW_LOCK_HELD:-}
+if [[ $held == exclusive || ( $held == shared && $mode == shared ) ]]; then exec "$@"; fi
+export GW_LOCK_HELD=$mode
+
 dir=${GW_LOCK_DIR:-${TMPDIR:-/tmp}/ghostwarp-lock}
-slots=${GW_LOCK_SLOTS:-5}
+slots=${GW_LOCK_SLOTS:-6}
+root=/sys/fs/cgroup/freezer
+cg=$root/${GW_LOCK_CGROUP:-ghostwarp}
 mkdir -p "$dir"
-exec 7>"$dir/order" 8>"$dir/gate" 9>"$dir/main"
-case $mode in
-  shared)
-    # Take any free slot; the slot bounds load and memory use.
-    while :; do
-      for ((i = 0; i < slots; i++)); do
-        exec 6>"$dir/slot$i"
-        if flock -n 6; then break 2; fi
-      done
-      exec 6>"$dir/slot$((RANDOM % slots))"
-      if flock -w 3 6; then break; fi
+freezer=0
+if [[ -w $root/cgroup.procs ]] && mkdir -p "$cg" 2>/dev/null && [[ -w $cg/freezer.state ]]; then freezer=1; fi
+
+explain() { # exit status of `timeout`, limit
+  if [[ $1 == 124 || $1 == 137 ]]; then echo "cpu-lock: $mode job stopped after its limit of $2 s" >&2; fi
+  exit "$1"
+}
+
+if [[ $mode == shared ]]; then
+  while :; do
+    for ((i = 0; i < slots; i++)); do
+      exec 6>"$dir/v3-slot$i"
+      if flock -n 6; then break 2; fi
     done
-    flock -s 8; flock -s 9 ;;
-  exclusive)
-    # Only the head of the exclusive queue closes the gate for new shared jobs.
-    exec 6>/dev/null
-    flock -x 7; flock -x 8; flock -x 9 ;;
-  *) echo "cpu-lock: unknown mode '$mode'" >&2; exit 2 ;;
-esac
-exec 7>&- 8>&-
-# The locks live in this shell only, so they are released when the command
-# finishes even if it leaves daemons behind.
-"$@" 6>&- 9>&-
+    exec 6>"$dir/v3-slot$((RANDOM % slots))"
+    if flock -w 2 6; then break; fi
+  done
+  if ((!freezer)); then exec 9>"$dir/v3-main"; flock -s 9; fi
+  max=${GW_LOCK_MAX:-1200}; rc=0
+  (
+    # Joining fails while the group is frozen: a benchmark is running, so wait.
+    if ((freezer)); then until echo "$BASHPID" 2>/dev/null >"$cg/cgroup.procs"; do sleep 0.2; done; fi
+    exec timeout --foreground -k 10 "$max" "$@" 6>&- 9>&-
+  ) || rc=$?
+  explain "$rc" "$max"
+fi
+
+# Exclusive. Leave the shared group first in case a shared job started us.
+if ((freezer)); then echo $$ >"$root/cgroup.procs"; fi
+exec 7>"$dir/v3-order"; flock -x 7
+max=${GW_LOCK_EXCL_MAX:-90}; rc=0
+if ((freezer)); then
+  read -r ended took 2>/dev/null <"$dir/v3-last" || { ended=0; took=0; }
+  while [[ -s $cg/cgroup.procs || -n $(head -c1 "$cg/cgroup.procs") ]] && ((EPOCHSECONDS < ended + took)); do sleep 0.2; done
+  thaw() { echo THAWED >"$cg/freezer.state"; }
+  trap thaw EXIT
+  # If this shell dies without running its trap, the guard thaws the others.
+  ( trap '' INT TERM HUP; while kill -0 $$ 2>/dev/null; do sleep 1; done; thaw ) 7>&- >/dev/null 2>&1 &
+  guard=$!
+  disown "$guard"
+  echo FROZEN >"$cg/freezer.state"
+  for ((i = 0; i < 50; i++)); do [[ $(<"$cg/freezer.state") == FROZEN ]] && break; sleep 0.1; done
+else
+  exec 9>"$dir/v3-main"; flock -x 9
+fi
+start=$EPOCHSECONDS
+timeout --foreground -k 5 "$max" "$@" 7>&- 9>&- || rc=$?
+took=$((EPOCHSECONDS - start + 1))
+if ((freezer)); then
+  thaw; trap - EXIT
+  kill -KILL "$guard" 2>/dev/null || true
+  echo "$EPOCHSECONDS $((took > 30 ? 30 : took))" >"$dir/v3-last"
+fi
+explain "$rc" "$max"
